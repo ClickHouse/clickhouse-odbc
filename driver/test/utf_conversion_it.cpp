@@ -12,6 +12,36 @@
 // other way round for parameters. Each maximal subpart of ill-formed UTF-8, and each unpaired UTF-16 surrogate,
 // becomes U+FFFD (The Unicode Standard, section 3.9), with ICU and without ICU.
 
+namespace {
+
+// True when the driver manager, not the driver, converts SQL_C_WCHAR data. For an ANSI driver, the Windows driver
+// manager maps SQL_C_WCHAR to SQL_C_CHAR and converts the text with the system code page
+// (https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/unicode-drivers). UnixODBC gives SQL_C_WCHAR to
+// the driver.
+bool driverManagerConvertsWChar([[maybe_unused]] SQLHDBC hdbc) {
+#if defined(_WIN32)
+    std::basic_string<PTChar> driver_name(64, '\0');
+    SQLSMALLINT driver_name_len = 0;
+    ODBC_CALL_ON_DBC_THROW(hdbc,
+        SQLGetInfo(
+            hdbc,
+            SQL_DRIVER_NAME,
+            driver_name.data(),
+            static_cast<SQLSMALLINT>(driver_name.size() * sizeof(PTChar)),
+            &driver_name_len
+        )
+    );
+    driver_name.resize(driver_name_len / sizeof(PTChar));
+    return toUTF8(driver_name) == "CLICKHOUSEODBC.DLL"; // DRIVER_FILE_NAME of the ANSI driver
+#else
+    return false;
+#endif
+}
+
+constexpr auto skip_reason = "the driver manager converts SQL_C_WCHAR data for the ANSI driver on Windows";
+
+} // namespace
+
 class UTF8AsWChar
     : public ClientTestWithParamBase<
         std::tuple<
@@ -23,6 +53,9 @@ class UTF8AsWChar
 };
 
 TEST_P(UTF8AsWChar, GetData) {
+    if (driverManagerConvertsWChar(hdbc))
+        GTEST_SKIP() << skip_reason;
+
     const auto & [hex, expected] = GetParam();
 
     auto query = fromUTF8<PTChar>("SELECT unhex('" + hex + "') AS col");
@@ -68,6 +101,9 @@ class WCharParameterAsUTF8
 };
 
 TEST_P(WCharParameterAsUTF8, BindParameter) {
+    if (driverManagerConvertsWChar(hdbc))
+        GTEST_SKIP() << skip_reason;
+
     const auto & [param, expected_hex] = GetParam();
 
     auto query = fromUTF8<PTChar>("SELECT hex(?) AS col");
