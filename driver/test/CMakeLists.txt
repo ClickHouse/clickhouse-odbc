@@ -21,6 +21,7 @@ function (declare_odbc_test_targets libname UNICODE)
         performance_ut.cpp
         statement_parameter_binding_ut.cpp
         type_info_ut.cpp
+        utf_convert_ut.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
@@ -78,6 +79,7 @@ function (declare_odbc_test_targets libname UNICODE)
         ${PROJECT_SOURCE_DIR}/driver/utils/type_info.cpp
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_std.h
+        ${PROJECT_SOURCE_DIR}/driver/utils/utf_convert.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_icu.h
         misc_it.cpp
         datetime_it.cpp
@@ -90,6 +92,7 @@ function (declare_odbc_test_targets libname UNICODE)
         error_handling_it.cpp
         scalar_functions_it.cpp
         sql_compatibility_settings_it.cpp
+        utf_conversion_it.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
@@ -152,6 +155,7 @@ function (declare_odbc_test_targets libname UNICODE)
 
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_std.h
+        ${PROJECT_SOURCE_DIR}/driver/utils/utf_convert.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_icu.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_context.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_context.cpp

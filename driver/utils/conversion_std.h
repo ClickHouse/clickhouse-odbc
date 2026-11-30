@@ -1,8 +1,8 @@
 #pragma once
 
 #include "driver/utils/string_pool.h"
+#include "driver/utils/utf_convert.h"
 
-#include <codecvt>
 #include <locale>
 #include <string>
 #include <type_traits>
@@ -10,8 +10,6 @@
 class UnicodeConversionContext {
 public:
     StringPool string_pool{10};
-
-    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> utf8_utf16_converter;
 };
 
 // In future, this will become an aggregate context that will do proper date/time, etc., conversions also.
@@ -53,16 +51,16 @@ inline std::string toUTF8(const char16_t * src, SQLLEN length = SQL_NTS) {
     if (!src || (length != SQL_NTS && length <= 0))
         return {};
 
-    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> convert;
-    return (length == SQL_NTS ? convert.to_bytes(src) : convert.to_bytes(src, src + length));
+    const auto size = (length == SQL_NTS ? std::char_traits<char16_t>::length(src) : static_cast<std::size_t>(length));
+    return utf::utf16ToUTF8(src, size);
 }
 
 inline std::string toUTF8(const wchar_t * src, SQLLEN length = SQL_NTS) {
     if (!src || (length != SQL_NTS && length <= 0))
         return {};
 
-    std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>, wchar_t> convert;
-    return (length == SQL_NTS ? convert.to_bytes(src) : convert.to_bytes(src, src + length));
+    const auto size = (length == SQL_NTS ? std::char_traits<wchar_t>::length(src) : static_cast<std::size_t>(length));
+    return utf::wideToUTF8(src, size);
 }
 
 inline decltype(auto) toUTF8(const signed char * src, SQLLEN length = SQL_NTS) {
@@ -124,7 +122,7 @@ inline decltype(auto) fromUTF8<unsigned char>(const std::string & src, UnicodeCo
 #if !defined(_MSC_VER) || _MSC_VER >= 1920
 template <>
 inline decltype(auto) fromUTF8<char16_t>(const std::string & src, UnicodeConversionContext & context) {
-    return context.utf8_utf16_converter.from_bytes(src);
+    return utf::utf8ToUTF16(src);
 }
 
 #endif
