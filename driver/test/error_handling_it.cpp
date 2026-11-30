@@ -16,7 +16,7 @@ public:
  */
 TEST_F(ErrorHandlingTest, ServerExceptionInBeginning)
 {
-    auto query = fromUTF8<PTChar>("SELEC 1");
+    auto query = fromUTF8<PTChar>("this is a bad query");
 
     ODBC_CALL_ON_STMT_THROW(hstmt, SQLPrepare(hstmt, ptcharCast(query.data()), SQL_NTS));
     ASSERT_EQ(SQLExecute(hstmt), SQL_ERROR);
