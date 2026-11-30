@@ -11,6 +11,7 @@ function (declare_odbc_test_targets libname UNICODE)
         gtest_env.cpp
         common_utils.h
         utils_ut.cpp
+        curl_ut.cpp
         escape_sequences_ut.cpp
         lexer_ut.cpp
         AttributeContainer_ut.cpp
