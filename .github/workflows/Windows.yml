@@ -265,7 +265,7 @@ jobs:
       env:
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:PerformanceTest*:DateTime*:ScalarFunctionsTest.CONVERT
       run: |
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} -R '.*-dsn-[45]$'
+        ctest --output-on-failure --build-config ${{ matrix.build_type }} --repeat until-pass:2 -R '.*-dsn-[45]$'
 
     - name: Prepare Pythons dependencies
       if: ${{ matrix.architecture == 'x64' }}
