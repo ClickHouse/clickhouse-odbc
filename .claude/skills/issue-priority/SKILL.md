@@ -119,9 +119,10 @@ show.
 **Check the contract first.** Compare the reported behavior with the docs, the
 tests, and the earlier decisions of the maintainers. A request to change a
 behavior that the docs or the tests define is a proposal: rate it as a feature
-request (last row), not as a defect. A confirmed vulnerability (classification
-skill, "A vulnerability that is not public yet") is not a proposal: rate it with
-the first row, also when the docs or the tests define the behavior, unless the
+request (last row), not as a defect. A confirmed vulnerability (the impact
+Security, part vulnerability, of the classification skill) is not a proposal,
+also when it is already public (a published CVE or GHSA): rate it with the
+first row, also when the docs or the tests define the behavior, unless the
 caller turned the protection off on purpose (for example `SSLMode=allow`).
 
 Then name the **impacts** of the issue with the classification skill of this
