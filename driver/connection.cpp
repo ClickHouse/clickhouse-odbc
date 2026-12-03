@@ -173,12 +173,23 @@ void Connection::connect(const std::string & connection_string) {
         cs_fields.erase(driver_cs_it);
     }
 
+    const auto apply_timeout_overrides = [&] {
+        if (connection_timeout_override)
+            connection_timeout = *connection_timeout_override;
+        if (timeout_override)
+            timeout = *timeout_override;
+    };
+
     resetConfiguration();
-    setConfiguration(cs_fields, dsn_fields);
-    if (connection_timeout_override)
-        connection_timeout = *connection_timeout_override;
-    if (timeout_override)
-        timeout = *timeout_override;
+    try {
+        setConfiguration(cs_fields, dsn_fields);
+    }
+    catch (...) {
+        // Keep the timeout attributes reported by SQLGetConnectAttr in sync with the handle if configuration fails.
+        apply_timeout_overrides();
+        throw;
+    }
+    apply_timeout_overrides();
 
     LOG("Creating session with " << proto << "://" << server << ":" << port);
 

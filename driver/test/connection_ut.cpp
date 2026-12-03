@@ -101,6 +101,20 @@ TEST_F(ConnectionConfigurationTest, TimeoutOverridesSurviveConnectionAndReconnec
     EXPECT_EQ(connection.timeout, 70000u);
 }
 
+TEST_F(ConnectionConfigurationTest, TimeoutOverridesSurviveFailedConnection) {
+    const auto handle = connection.getHandle();
+    ASSERT_EQ(impl::SetConnectAttr(handle, SQL_ATTR_LOGIN_TIMEOUT,
+        reinterpret_cast<SQLPOINTER>(7), 0), SQL_SUCCESS);
+    ASSERT_EQ(impl::SetConnectAttr(handle, SQL_ATTR_CONNECTION_TIMEOUT,
+        reinterpret_cast<SQLPOINTER>(9), 0), SQL_SUCCESS);
+    EXPECT_ANY_THROW(connection.connect("Driver=x;Timeout=42;Port=bad"));
+    for (const auto [attribute, expected] : {std::pair{SQL_ATTR_LOGIN_TIMEOUT, 7u}, std::pair{SQL_ATTR_CONNECTION_TIMEOUT, 9u}}) {
+        SQLUINTEGER actual = 0xdeadbeef;
+        ASSERT_EQ(impl::GetConnectAttr(handle, attribute, &actual, sizeof(actual), nullptr), SQL_SUCCESS);
+        EXPECT_EQ(actual, expected);
+    }
+}
+
 TEST_F(ConnectionConfigurationTest, TimeoutConfigurationStillAppliesWithoutOverrides) {
     connection.connect("Driver=x;Timeout=42");
     EXPECT_EQ(connection.connection_timeout, 42u);
