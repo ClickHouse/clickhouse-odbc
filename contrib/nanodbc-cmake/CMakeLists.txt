@@ -25,3 +25,9 @@ elseif (OS_WINDOWS)
     target_include_directories(_nanodbc SYSTEM PUBLIC "${LIBRARY_DIR}/")
     add_library(ch_contrib::nanodbc ALIAS _nanodbc)
 endif()
+
+if (TARGET _nanodbc)
+    # Size the bound buffers of (N)CHAR and (N)VARCHAR columns at 4 bytes for each
+    # character of the column size, so that multi-byte UTF-8 values fit (nanodbc#219).
+    target_compile_definitions(_nanodbc PRIVATE NANODBC_OVERALLOCATE_CHAR)
+endif()
