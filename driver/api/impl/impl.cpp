@@ -1590,7 +1590,7 @@ SQLRETURN GetData(
             if (ex.getReturnCode() != SQL_SUCCESS_WITH_INFO || *binding_info.indicator < 0 || !is_char_type) {
                 throw;
             }
-            statement.setColumnOffset(column_idx, offset + BufferLength - null_size);
+            statement.setColumnOffset(column_idx, offset + getDataTruncatedReadSize(BufferLength, null_size));
             throw;
         }
 

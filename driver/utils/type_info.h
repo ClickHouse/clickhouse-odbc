@@ -360,6 +360,12 @@ inline SQLRETURN fillOutputBuffer(
     return SQL_SUCCESS;
 }
 
+// How many bytes of a character value an SQLGetData call took when it reported the truncation:
+// the buffer keeps 'null_size' bytes for the terminator, and a smaller buffer takes nothing.
+inline size_t getDataTruncatedReadSize(SQLLEN buffer_length, size_t null_size) {
+    return (buffer_length > static_cast<SQLLEN>(null_size) ? static_cast<size_t>(buffer_length) - null_size : 0);
+}
+
 // Change encoding, when appropriate, and write the result to the buffer.
 // Extra string copy happens here for wide char strings, and strings that require encoding change.
 template <typename CharType, typename LengthType1, typename LengthType2, typename ConversionContext>

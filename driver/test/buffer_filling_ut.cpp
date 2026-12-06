@@ -116,3 +116,75 @@ DECLARE_TEST_GROUP(SQLNarrowChar);
 DECLARE_TEST_GROUP(SQLWideChar);
 
 #undef DECLARE_TEST_GROUP
+
+// Reads a value the way `SQLGetData` does: a call that reports the truncation (01004) moves the
+// offset by the size that it took, and the next call continues from there.
+template <typename CharType>
+class GetDataInParts
+    : public ::testing::Test
+{
+protected:
+    SQLRETURN get(const std::string & value, SQLLEN buffer_symbols, std::string & out) {
+        constexpr size_t null_size = sizeof(CharType);
+        const SQLLEN buffer_length = buffer_symbols * sizeof(CharType);
+        std::vector<CharType> buffer(buffer_symbols + 1, CharType{'#'});
+        SQLLEN out_len = 0;
+
+        SQLRETURN ret = SQL_SUCCESS;
+        try {
+            ret = fillOutputString<CharType>(value, buffer.data(), buffer_length, &out_len, true, DefaultConversionContext{}, offset);
+        } catch (const SqlException & ex) {
+            if (ex.getReturnCode() != SQL_SUCCESS_WITH_INFO)
+                throw;
+            ret = SQL_SUCCESS_WITH_INFO;
+            offset += getDataTruncatedReadSize(buffer_length, null_size);
+        }
+
+        if (ret == SQL_SUCCESS)
+            offset += static_cast<size_t>(out_len) + null_size;
+        if (ret == SQL_NO_DATA)
+            offset = 0;
+
+        out.clear();
+        for (size_t i = 0; i < static_cast<size_t>(buffer_symbols) && buffer[i] != CharType{} && buffer[i] != CharType{'#'}; ++i)
+            out.push_back(static_cast<char>(buffer[i]));
+        return ret;
+    }
+
+    size_t offset = 0;
+};
+
+using GetDataCharTypes = ::testing::Types<char, char16_t>;
+TYPED_TEST_SUITE(GetDataInParts, GetDataCharTypes);
+
+TYPED_TEST(GetDataInParts, LengthProbeBeforeRead) {
+    std::string out;
+    EXPECT_EQ(this->get("hello", 0, out), SQL_SUCCESS_WITH_INFO);
+    EXPECT_EQ(this->get("hello", 6, out), SQL_SUCCESS);
+    EXPECT_EQ(out, "hello");
+    EXPECT_EQ(this->get("hello", 6, out), SQL_NO_DATA);
+}
+
+TYPED_TEST(GetDataInParts, LengthProbeBetweenParts) {
+    std::string out;
+    EXPECT_EQ(this->get("hello", 3, out), SQL_SUCCESS_WITH_INFO);
+    EXPECT_EQ(out, "he");
+    EXPECT_EQ(this->get("hello", 0, out), SQL_SUCCESS_WITH_INFO);
+    EXPECT_EQ(this->get("hello", 6, out), SQL_SUCCESS);
+    EXPECT_EQ(out, "llo");
+}
+
+TYPED_TEST(GetDataInParts, LengthProbeOfEmptyValue) {
+    std::string out;
+    EXPECT_EQ(this->get("", 0, out), SQL_SUCCESS_WITH_INFO);
+    EXPECT_EQ(this->get("", 1, out), SQL_SUCCESS);
+    EXPECT_EQ(out, "");
+    EXPECT_EQ(this->get("", 1, out), SQL_NO_DATA);
+}
+
+TYPED_TEST(GetDataInParts, BufferForTerminatorOnly) {
+    std::string out;
+    EXPECT_EQ(this->get("hello", 1, out), SQL_SUCCESS_WITH_INFO);
+    EXPECT_EQ(this->get("hello", 6, out), SQL_SUCCESS);
+    EXPECT_EQ(out, "hello");
+}
