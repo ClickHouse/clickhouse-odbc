@@ -89,7 +89,7 @@ void Statement::executeQuery(std::unique_ptr<ResultMutator> && mutator) {
     // as soon as a set produces a result set, so a result-returning statement keeps handing them
     // back one per SQLMoreResults.
     if (!hasResultSet()) {
-        while (next_param_set_idx < param_set_array_size) {
+        while (findNextParamSet(next_param_set_idx) < param_set_array_size) {
             std::unique_ptr<ResultMutator> carried_mutator;
             if (result_reader)
                 carried_mutator = result_reader->releaseMutator();
@@ -141,12 +141,24 @@ Statement::HttpRequestData Statement::prepareHttpRequest()
     return ret;
 }
 
+std::size_t Statement::findNextParamSet(std::size_t from_idx) {
+    const auto param_set_array_size = getEffectiveDescriptor(SQL_ATTR_APP_PARAM_DESC).getAttrAs<SQLULEN>(SQL_DESC_ARRAY_SIZE, 1);
+    const auto * operation_ptr = getEffectiveDescriptor(SQL_ATTR_APP_PARAM_DESC).getAttrAs<SQLUSMALLINT *>(SQL_DESC_ARRAY_STATUS_PTR, 0);
+
+    // The status of a skipped set stays SQL_PARAM_UNUSED.
+    while (operation_ptr && from_idx < param_set_array_size && operation_ptr[from_idx] == SQL_PARAM_IGNORE)
+        ++from_idx;
+
+    return std::min<std::size_t>(from_idx, param_set_array_size);
+}
+
 void Statement::requestNextPackOfResultSets(std::unique_ptr<ResultMutator> && mutator) {
     result_reader.reset();
     query_id.clear();
     content_encoding.clear();
 
     const auto param_set_array_size = getEffectiveDescriptor(SQL_ATTR_APP_PARAM_DESC).getAttrAs<SQLULEN>(SQL_DESC_ARRAY_SIZE, 1);
+    next_param_set_idx = findNextParamSet(next_param_set_idx);
     if (next_param_set_idx >= param_set_array_size)
         return;
 
