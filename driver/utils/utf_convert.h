@@ -9,6 +9,7 @@
 // Subparts"). ICU's converters substitute in the same way. A byte order mark is not removed.
 
 #include <cstddef>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -127,11 +128,6 @@ inline void decodeUTF32(const CharType * src, std::size_t size, Emit && emit) {
     }
 }
 
-// The number of UTF-8 code units of `code_point`, a Unicode scalar value.
-inline constexpr std::size_t utf8Length(char32_t code_point) {
-    return (code_point < 0x80 ? 1 : (code_point < 0x800 ? 2 : (code_point < 0x10000 ? 3 : 4)));
-}
-
 // Writes the UTF-8 form of `code_point`, a Unicode scalar value, at `dest`.
 // Returns the position after the last byte written.
 inline char * writeUTF8(char * dest, char32_t code_point) {
@@ -153,19 +149,6 @@ inline char * writeUTF8(char * dest, char32_t code_point) {
         *dest++ = static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
         *dest++ = static_cast<char>(0x80 | (code_point & 0x3F));
     }
-    return dest;
-}
-
-// Encodes the code points of `decode(emit)` as UTF-8, with one allocation of the exact size.
-template <typename Decode>
-inline std::string encodeUTF8(Decode && decode) {
-    std::size_t length = 0;
-    decode([&length] (char32_t code_point) { length += utf8Length(code_point); });
-
-    std::string dest(length, '\0');
-    char * cursor = dest.data();
-    decode([&cursor] (char32_t code_point) { cursor = writeUTF8(cursor, code_point); });
-
     return dest;
 }
 
@@ -203,14 +186,32 @@ inline std::u32string utf8ToUTF32(std::string_view src) {
 template <typename CharType>
 inline std::string utf16ToUTF8(const CharType * src, std::size_t size) {
     static_assert(sizeof(CharType) == sizeof(char16_t), "CharType must hold UTF-16 code units");
-    return encodeUTF8([src, size] (auto && emit) { decodeUTF16(src, size, emit); });
+
+    // A unit, or an unpaired surrogate (U+FFFD), takes at most 3 bytes; a surrogate pair takes 4 bytes for 2 units.
+    // The input takes 2 * size bytes, so only 3 * size can overflow.
+    if (size > std::string().max_size() / 3)
+        throw std::length_error("UTF-16 string too long");
+
+    std::string dest(size * 3, '\0');
+    char * cursor = dest.data();
+    decodeUTF16(src, size, [&cursor] (char32_t code_point) { cursor = writeUTF8(cursor, code_point); });
+
+    dest.resize(static_cast<std::size_t>(cursor - dest.data()));
+    return dest;
 }
 
 // `CharType` is a 32-bit type that holds code points: char32_t, or wchar_t on Linux and macOS.
 template <typename CharType>
 inline std::string utf32ToUTF8(const CharType * src, std::size_t size) {
     static_assert(sizeof(CharType) == sizeof(char32_t), "CharType must hold UTF-32 code units");
-    return encodeUTF8([src, size] (auto && emit) { decodeUTF32(src, size, emit); });
+
+    // A value, or U+FFFD, takes at most 4 bytes. The input takes 4 * size bytes, so 4 * size does not overflow.
+    std::string dest(size * 4, '\0');
+    char * cursor = dest.data();
+    decodeUTF32(src, size, [&cursor] (char32_t code_point) { cursor = writeUTF8(cursor, code_point); });
+
+    dest.resize(static_cast<std::size_t>(cursor - dest.data()));
+    return dest;
 }
 
 // `CharType` is wchar_t: UTF-16 code units on Windows, UTF-32 code units on Linux and macOS.
