@@ -2442,8 +2442,8 @@ namespace value_manip {
                 SQL_NUMERIC_STRUCT tmp_src_obj;
                 std::memcpy(&tmp_src_obj, &src_obj, sizeof(tmp_src_obj));
 
+                // The scale of the value is the one of the struct, not DecimalDigits (the scale of the SQL type).
                 tmp_src_obj.precision = src.precision;
-                tmp_src_obj.scale = src.scale;
 
                 ::value_manip::from_value<SourceType>::template to_value<DestinationType>::convert(tmp_src_obj, dest);
             }
