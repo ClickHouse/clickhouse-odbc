@@ -90,62 +90,10 @@ inline void decodeUTF8(std::string_view src, Emit && emit) {
     }
 }
 
-// `code_point` must be a Unicode scalar value (not a surrogate, not above U+10FFFF).
-inline void appendUTF8(std::string & dest, char32_t code_point) {
-    if (code_point < 0x80) {
-        dest.push_back(static_cast<char>(code_point));
-    }
-    else if (code_point < 0x800) {
-        dest.push_back(static_cast<char>(0xC0 | (code_point >> 6)));
-        dest.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
-    }
-    else if (code_point < 0x10000) {
-        dest.push_back(static_cast<char>(0xE0 | (code_point >> 12)));
-        dest.push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3F)));
-        dest.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
-    }
-    else {
-        dest.push_back(static_cast<char>(0xF0 | (code_point >> 18)));
-        dest.push_back(static_cast<char>(0x80 | ((code_point >> 12) & 0x3F)));
-        dest.push_back(static_cast<char>(0x80 | ((code_point >> 6) & 0x3F)));
-        dest.push_back(static_cast<char>(0x80 | (code_point & 0x3F)));
-    }
-}
-
-inline std::u16string utf8ToUTF16(std::string_view src) {
-    std::u16string dest;
-    dest.reserve(src.size()); // A UTF-8 sequence never has fewer code units than its UTF-16 form.
-
-    decodeUTF8(src, [&dest] (char32_t code_point) {
-        if (code_point < 0x10000) {
-            dest.push_back(static_cast<char16_t>(code_point));
-        }
-        else {
-            code_point -= 0x10000;
-            dest.push_back(static_cast<char16_t>(0xD800 + (code_point >> 10)));
-            dest.push_back(static_cast<char16_t>(0xDC00 + (code_point & 0x3FF)));
-        }
-    });
-
-    return dest;
-}
-
-inline std::u32string utf8ToUTF32(std::string_view src) {
-    std::u32string dest;
-    dest.reserve(src.size());
-    decodeUTF8(src, [&dest] (char32_t code_point) { dest.push_back(code_point); });
-    return dest;
-}
-
-// `CharType` is a 16-bit type that holds UTF-16 code units: char16_t, unsigned short (SQLWCHAR in UnixODBC),
-// or wchar_t on Windows.
-template <typename CharType>
-inline std::string utf16ToUTF8(const CharType * src, std::size_t size) {
-    static_assert(sizeof(CharType) == sizeof(char16_t), "CharType must hold UTF-16 code units");
-
-    std::string dest;
-    dest.reserve(size);
-
+// Calls `emit(char32_t)` for each code point in the UTF-16 code units `src[0, size)`, in order.
+// Each unpaired surrogate becomes U+FFFD.
+template <typename CharType, typename Emit>
+inline void decodeUTF16(const CharType * src, std::size_t size, Emit && emit) {
     for (std::size_t i = 0; i < size; ++i) {
         const char32_t unit = static_cast<char16_t>(src[i]);
         char32_t code_point = unit;
@@ -161,30 +109,108 @@ inline std::string utf16ToUTF8(const CharType * src, std::size_t size) {
         if (code_point >= 0xD800 && code_point <= 0xDFFF)
             code_point = replacement_character; // An unpaired surrogate.
 
-        appendUTF8(dest, code_point);
+        emit(code_point);
     }
-
-    return dest;
 }
 
-// `CharType` is a 32-bit type that holds code points: char32_t, or wchar_t on Linux and macOS.
-template <typename CharType>
-inline std::string utf32ToUTF8(const CharType * src, std::size_t size) {
-    static_assert(sizeof(CharType) == sizeof(char32_t), "CharType must hold UTF-32 code units");
-
-    std::string dest;
-    dest.reserve(size);
-
+// Calls `emit(char32_t)` for each value in `src[0, size)`, in order.
+// Each value that is not a Unicode scalar value (a surrogate, or above U+10FFFF) becomes U+FFFD.
+template <typename CharType, typename Emit>
+inline void decodeUTF32(const CharType * src, std::size_t size, Emit && emit) {
     for (std::size_t i = 0; i < size; ++i) {
         char32_t code_point = static_cast<char32_t>(src[i]);
 
         if (code_point > 0x10FFFF || (code_point >= 0xD800 && code_point <= 0xDFFF))
             code_point = replacement_character; // Not a Unicode scalar value.
 
-        appendUTF8(dest, code_point);
+        emit(code_point);
     }
+}
+
+// The number of UTF-8 code units of `code_point`, a Unicode scalar value.
+inline constexpr std::size_t utf8Length(char32_t code_point) {
+    return (code_point < 0x80 ? 1 : (code_point < 0x800 ? 2 : (code_point < 0x10000 ? 3 : 4)));
+}
+
+// Writes the UTF-8 form of `code_point`, a Unicode scalar value, at `dest`.
+// Returns the position after the last byte written.
+inline char * writeUTF8(char * dest, char32_t code_point) {
+    if (code_point < 0x80) {
+        *dest++ = static_cast<char>(code_point);
+    }
+    else if (code_point < 0x800) {
+        *dest++ = static_cast<char>(0xC0 | (code_point >> 6));
+        *dest++ = static_cast<char>(0x80 | (code_point & 0x3F));
+    }
+    else if (code_point < 0x10000) {
+        *dest++ = static_cast<char>(0xE0 | (code_point >> 12));
+        *dest++ = static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
+        *dest++ = static_cast<char>(0x80 | (code_point & 0x3F));
+    }
+    else {
+        *dest++ = static_cast<char>(0xF0 | (code_point >> 18));
+        *dest++ = static_cast<char>(0x80 | ((code_point >> 12) & 0x3F));
+        *dest++ = static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
+        *dest++ = static_cast<char>(0x80 | (code_point & 0x3F));
+    }
+    return dest;
+}
+
+// Encodes the code points of `decode(emit)` as UTF-8, with one allocation of the exact size.
+template <typename Decode>
+inline std::string encodeUTF8(Decode && decode) {
+    std::size_t length = 0;
+    decode([&length] (char32_t code_point) { length += utf8Length(code_point); });
+
+    std::string dest(length, '\0');
+    char * cursor = dest.data();
+    decode([&cursor] (char32_t code_point) { cursor = writeUTF8(cursor, code_point); });
 
     return dest;
+}
+
+inline std::u16string utf8ToUTF16(std::string_view src) {
+    // A well-formed UTF-8 sequence never has fewer code units than its UTF-16 form, and each U+FFFD replaces
+    // at least one byte: src.size() code units are enough.
+    std::u16string dest(src.size(), u'\0');
+    char16_t * cursor = dest.data();
+
+    decodeUTF8(src, [&cursor] (char32_t code_point) {
+        if (code_point < 0x10000) {
+            *cursor++ = static_cast<char16_t>(code_point);
+        }
+        else {
+            code_point -= 0x10000;
+            *cursor++ = static_cast<char16_t>(0xD800 + (code_point >> 10));
+            *cursor++ = static_cast<char16_t>(0xDC00 + (code_point & 0x3FF));
+        }
+    });
+
+    dest.resize(static_cast<std::size_t>(cursor - dest.data()));
+    return dest;
+}
+
+inline std::u32string utf8ToUTF32(std::string_view src) {
+    std::u32string dest(src.size(), U'\0'); // Each code point, and each U+FFFD, takes at least one byte.
+    char32_t * cursor = dest.data();
+    decodeUTF8(src, [&cursor] (char32_t code_point) { *cursor++ = code_point; });
+    dest.resize(static_cast<std::size_t>(cursor - dest.data()));
+    return dest;
+}
+
+// `CharType` is a 16-bit type that holds UTF-16 code units: char16_t, unsigned short (SQLWCHAR in UnixODBC),
+// or wchar_t on Windows.
+template <typename CharType>
+inline std::string utf16ToUTF8(const CharType * src, std::size_t size) {
+    static_assert(sizeof(CharType) == sizeof(char16_t), "CharType must hold UTF-16 code units");
+    return encodeUTF8([src, size] (auto && emit) { decodeUTF16(src, size, emit); });
+}
+
+// `CharType` is a 32-bit type that holds code points: char32_t, or wchar_t on Linux and macOS.
+template <typename CharType>
+inline std::string utf32ToUTF8(const CharType * src, std::size_t size) {
+    static_assert(sizeof(CharType) == sizeof(char32_t), "CharType must hold UTF-32 code units");
+    return encodeUTF8([src, size] (auto && emit) { decodeUTF32(src, size, emit); });
 }
 
 // `CharType` is wchar_t: UTF-16 code units on Windows, UTF-32 code units on Linux and macOS.
