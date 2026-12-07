@@ -37,7 +37,7 @@ jobs:
       CLICKHOUSE_VERSION: ${{ matrix.clickhouse_version }}
 
     # A regression in the nightly server build must not block the release (`publish` needs this job).
-    continue-on-error: ${{ matrix.clickhouse_version == 'head-alpine' }}
+    continue-on-error: ${{ startsWith(matrix.clickhouse_version, 'head') }}
 
     strategy:
       fail-fast: false
@@ -159,10 +159,11 @@ jobs:
         curl -sS --fail --retry 30 --retry-delay 2 --retry-all-errors --max-time 10 -o /dev/null \
           'http://localhost:8123/ping'
         # One request with no retry: a retry would append its reply to the part of a reply that failed.
-        version=$(curl -sS --fail-with-body --max-time 10 'http://localhost:8123/?query=SELECT%20version()')
+        version=$(curl -sS --fail --max-time 10 'http://localhost:8123/?query=SELECT%20version()')
         echo "ClickHouse $version (image tag $CLICKHOUSE_VERSION)"
         expected=${CLICKHOUSE_VERSION%-alpine}
-        if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9.]+$ || ( $expected != head && $version != "$expected".* ) ]]; then
+        if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9.]+$ ||
+              ( $expected != head && $version != "$expected" && $version != "$expected".* ) ]]; then
           echo "::error::The server is ClickHouse '$version', not $expected"
           exit 1
         fi
@@ -387,6 +388,10 @@ jobs:
         pip install -r requirements.txt
 
     - name: Test - Run Python e2e tests for the ANSI driver
+      # pytest has no time limit of its own (ctest has one), and a step that times out fails. When
+      # the job times out instead, it is cancelled, and `continue-on-error` of the head cell does not
+      # apply.
+      timeout-minutes: 15
       working-directory: source/test
       env:
         DSN: "ClickHouse DSN (ANSI)"
@@ -397,6 +402,7 @@ jobs:
         pytest --log-level=DEBUG -v
 
     - name: Test - Run Python e2e tests for the Unicode driver
+      timeout-minutes: 15
       working-directory: source/test
       env:
         DSN: "ClickHouse DSN (Unicode)"
