@@ -36,6 +36,9 @@ jobs:
       # The server image tag that test/docker-compose.yml starts.
       CLICKHOUSE_VERSION: ${{ matrix.clickhouse_version }}
 
+    # A regression in the nightly server build must not block the release (`publish` needs this job).
+    continue-on-error: ${{ matrix.clickhouse_version == 'head-alpine' }}
+
     strategy:
       fail-fast: false
       matrix:
@@ -49,11 +52,36 @@ jobs:
         # version does not multiply the build matrix.
         clickhouse_version: ['26.11-alpine']
         include:
-          - { os: ubuntu-22.04, odbc_provider: UnixODBC, compiler: Clang, build_type: Debug, architecture: x86_64, clickhouse_version: '26.10-alpine' }
-          - { os: ubuntu-22.04, odbc_provider: UnixODBC, compiler: Clang, build_type: Debug, architecture: x86_64, clickhouse_version: '26.9-alpine' }
-          - { os: ubuntu-22.04, odbc_provider: UnixODBC, compiler: Clang, build_type: Debug, architecture: x86_64, clickhouse_version: '26.8-alpine' }  # LTS
-          - { os: ubuntu-22.04, odbc_provider: UnixODBC, compiler: Clang, build_type: Debug, architecture: x86_64, clickhouse_version: '26.3-alpine' }  # LTS
-          - { os: ubuntu-22.04, odbc_provider: UnixODBC, compiler: Clang, build_type: Debug, architecture: x86_64, clickhouse_version: 'head-alpine' }  # nightly build of master
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.10-alpine'
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.9-alpine'
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.8-alpine'  # LTS
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.3-alpine'  # LTS
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: 'head-alpine'  # nightly build of master
         # exclude:
         #   - os: ubuntu-18.04
         #     compiler: Clang
@@ -125,7 +153,16 @@ jobs:
         down-flags: --volumes
 
     - name: Check ClickHouse version
-      run: curl -sS --fail --retry 30 --retry-delay 2 --retry-all-errors 'http://localhost:8123/?query=SELECT%20version()'
+      timeout-minutes: 5
+      run: |
+        version=$(curl -sS --fail-with-body --retry 30 --retry-delay 2 --retry-all-errors \
+          'http://localhost:8123/?query=SELECT%20version()')
+        echo "ClickHouse $version (image tag $CLICKHOUSE_VERSION)"
+        expected=${CLICKHOUSE_VERSION%-alpine}
+        if [[ $expected != head && $version != "$expected".* ]]; then
+          echo "::error::The server is ClickHouse $version, not $expected"
+          exit 1
+        fi
 
     - name: Configure
       run: |
