@@ -155,12 +155,15 @@ jobs:
     - name: Check ClickHouse version
       timeout-minutes: 5
       run: |
-        version=$(curl -sS --fail-with-body --retry 30 --retry-delay 2 --retry-all-errors \
-          'http://localhost:8123/?query=SELECT%20version()')
+        # Wait for the server. Each attempt has a time limit, so that a request with no reply is retried.
+        curl -sS --fail --retry 30 --retry-delay 2 --retry-all-errors --max-time 10 -o /dev/null \
+          'http://localhost:8123/ping'
+        # One request with no retry: a retry would append its reply to the part of a reply that failed.
+        version=$(curl -sS --fail-with-body --max-time 10 'http://localhost:8123/?query=SELECT%20version()')
         echo "ClickHouse $version (image tag $CLICKHOUSE_VERSION)"
         expected=${CLICKHOUSE_VERSION%-alpine}
-        if [[ $expected != head && $version != "$expected".* ]]; then
-          echo "::error::The server is ClickHouse $version, not $expected"
+        if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9.]+$ || ( $expected != head && $version != "$expected".* ) ]]; then
+          echo "::error::The server is ClickHouse '$version', not $expected"
           exit 1
         fi
 
