@@ -5,11 +5,13 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <chrono>
 #include <iterator>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <vector>
 
@@ -82,16 +84,6 @@ std::string numbersQuery(std::size_t count, SQLBIGINT first = 0)
     return "SELECT toInt64(number + " + std::to_string(first) + ") FROM numbers(" + std::to_string(count) + ") ORDER BY number";
 }
 
-} // namespace
-
-class CursorApiTest
-    : public ClientTestBase
-{
-};
-
-// SQL_FETCH_NEXT. SQLFetchScroll(SQL_FETCH_NEXT) is equivalent to SQLFetch, ignores FetchOffset,
-// and can be mixed with calls to SQLFetch on the same cursor.
-
 enum class FetchNextMethod {
     Fetch,
     FetchScrollNext,
@@ -109,6 +101,16 @@ std::string fetchNextMethodName(FetchNextMethod method)
     }
     return "Unknown";
 }
+
+} // namespace
+
+class CursorApiTest
+    : public ClientTestBase
+{
+};
+
+// SQL_FETCH_NEXT. SQLFetchScroll(SQL_FETCH_NEXT) is equivalent to SQLFetch, ignores FetchOffset,
+// and can be mixed with calls to SQLFetch on the same cursor.
 
 class FetchNextTest
     : public ClientTestWithParamBase<std::tuple<FetchNextMethod, std::size_t>>
@@ -171,8 +173,9 @@ INSTANTIATE_TEST_SUITE_P(
     }
 );
 
-// The cursor is forward-only (the default SQL_ATTR_CURSOR_TYPE and the only type that the driver supports),
-// so every other FetchOrientation gives HY106. An error that applies to the entire function leaves
+// The cursor is forward-only (the default SQL_ATTR_CURSOR_TYPE), so every other FetchOrientation gives HY106.
+// The Driver Manager returns HY106 itself for SQL_FETCH_BOOKMARK with bookmarks off and for an invalid value;
+// the driver returns it for the other orientations. An error that applies to the entire function leaves
 // the cursor position unchanged.
 
 class FetchScrollOrientationTest
@@ -249,14 +252,14 @@ TEST_P(FetchScrollRowsetTest, ReturnsRowsetsWithStatusAndCount)
     // Column-wise binding: one array for each column.
     SQLBIGINT numbers[rowset_size] = {};
     SQLLEN number_indicators[rowset_size] = {};
-    SQLTCHAR texts[rowset_size][text_size] = {};
+    SQLCHAR texts[rowset_size][text_size] = {};
     SQLLEN text_indicators[rowset_size] = {};
 
     // Row-wise binding: one structure for each row.
     struct Row {
         SQLBIGINT number;
         SQLLEN number_indicator;
-        SQLTCHAR text[text_size];
+        SQLCHAR text[text_size];
         SQLLEN text_indicator;
     } rows[rowset_size] = {};
 
@@ -271,12 +274,12 @@ TEST_P(FetchScrollRowsetTest, ReturnsRowsetsWithStatusAndCount)
         STMT_OK(SQLSetStmtAttr(hstmt, SQL_ATTR_ROW_BIND_TYPE, reinterpret_cast<SQLPOINTER>(sizeof(Row)), 0));
         // BufferLength is ignored for a fixed-length C type.
         STMT_OK(SQLBindCol(hstmt, 1, SQL_C_SBIGINT, &rows[0].number, 0, &rows[0].number_indicator));
-        STMT_OK(SQLBindCol(hstmt, 2, getCTypeFor<SQLTCHAR *>(), rows[0].text, sizeof(rows[0].text), &rows[0].text_indicator));
+        STMT_OK(SQLBindCol(hstmt, 2, SQL_C_CHAR, rows[0].text, sizeof(rows[0].text), &rows[0].text_indicator));
     } else {
         STMT_OK(SQLSetStmtAttr(hstmt, SQL_ATTR_ROW_BIND_TYPE, reinterpret_cast<SQLPOINTER>(SQL_BIND_BY_COLUMN), 0));
         // BufferLength is ignored for a fixed-length C type: the element size is the size of the C type.
         STMT_OK(SQLBindCol(hstmt, 1, SQL_C_SBIGINT, numbers, 0, number_indicators));
-        STMT_OK(SQLBindCol(hstmt, 2, getCTypeFor<SQLTCHAR *>(), texts, sizeof(texts[0]), text_indicators));
+        STMT_OK(SQLBindCol(hstmt, 2, SQL_C_CHAR, texts, sizeof(texts[0]), text_indicators));
     }
 
     STMT_OK(execDirect(hstmt,
@@ -299,18 +302,18 @@ TEST_P(FetchScrollRowsetTest, ReturnsRowsetsWithStatusAndCount)
 
             const auto expected_number = static_cast<SQLBIGINT>((first_row + i) * 10);
             const auto expected_text = std::to_string(first_row + i);
-            const auto expected_text_bytes = static_cast<SQLLEN>(expected_text.size() * sizeof(SQLTCHAR));
+            const auto expected_text_bytes = static_cast<SQLLEN>(expected_text.size());
 
             if (GetParam() == BindType::RowWise) {
                 EXPECT_EQ(rows[i].number, expected_number) << "row " << i;
                 EXPECT_EQ(rows[i].number_indicator, static_cast<SQLLEN>(sizeof(SQLBIGINT))) << "row " << i;
                 EXPECT_EQ(rows[i].text_indicator, expected_text_bytes) << "row " << i;
-                EXPECT_EQ(toUTF8(rows[i].text), expected_text) << "row " << i;
+                EXPECT_EQ(std::string(reinterpret_cast<const char *>(rows[i].text)), expected_text) << "row " << i;
             } else {
                 EXPECT_EQ(numbers[i], expected_number) << "row " << i;
                 EXPECT_EQ(number_indicators[i], static_cast<SQLLEN>(sizeof(SQLBIGINT))) << "row " << i;
                 EXPECT_EQ(text_indicators[i], expected_text_bytes) << "row " << i;
-                EXPECT_EQ(toUTF8(texts[i]), expected_text) << "row " << i;
+                EXPECT_EQ(std::string(reinterpret_cast<const char *>(texts[i])), expected_text) << "row " << i;
             }
         }
 
@@ -332,8 +335,10 @@ INSTANTIATE_TEST_SUITE_P(
     }
 );
 
-// SQLCloseCursor and SQLFreeStmt(SQL_CLOSE) close the cursor and discard the pending results.
-// The statement can then run again (a prepared statement stays prepared), and the connection stays usable.
+// SQLCloseCursor and SQLFreeStmt(SQL_CLOSE) close the cursor and discard the pending results: the query of
+// a result set that is not read to its end stops on the server. The statement can then run again (a prepared
+// statement stays prepared), and the connection stays usable.
+// Not tested: SQLCloseCursor with no open cursor must give 24000 (#712).
 
 enum class CloseMethod {
     CloseCursor,
@@ -358,17 +363,65 @@ protected:
     {
         return (method == CloseMethod::CloseCursor ? SQLCloseCursor(hstmt) : SQLFreeStmt(hstmt, SQL_CLOSE));
     }
+
+    std::string runningQueryCountQuery(const std::string & query_id)
+    {
+        // On a cluster (ClickHouse Cloud), the query can run on another replica.
+        std::string processes = "system.processes";
+        const auto cluster_nodes = std::stoi(*singleStringQuery(
+            "SELECT count() FROM system.clusters WHERE cluster NOT LIKE 'all_groups.%'"));
+        if (cluster_nodes > 1)
+            processes = "clusterAllReplicas(default, system.processes)";
+        return "SELECT count() FROM " + processes + " WHERE query_id = '" + query_id + "'";
+    }
+
+    // The limit is below the server's http_send_timeout (30 s by default): after it, the server also stops
+    // a query whose client reads nothing, with no close.
+    bool waitUntilQueryEnds(const std::string & query_id)
+    {
+        using namespace std::chrono_literals;
+        const auto count_query = runningQueryCountQuery(query_id);
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
+        while (*singleStringQuery(count_query) != "0") {
+            if (std::chrono::steady_clock::now() > deadline)
+                return false;
+            std::this_thread::sleep_for(100ms);
+        }
+        return true;
+    }
+
+    // Reads the first rows of the result set, then closes the cursor.
+    void readThenClose(CloseMethod method, ReadState read_state, std::size_t rows_to_read)
+    {
+        EXPECT_EQ(fetchRows(hstmt, rows_to_read), sequence(0, rows_to_read));
+        const auto query_id = getQueryId();
+
+        if (read_state == ReadState::ReadToEnd) {
+            EXPECT_EQ(SQLFetch(hstmt), SQL_NO_DATA);
+        } else {
+            EXPECT_EQ(*singleStringQuery(runningQueryCountQuery(query_id)), "1")
+                << "query " << query_id << " must still run before the close";
+        }
+
+        EXPECT_EQ(closeCursor(method), SQL_SUCCESS) << extract_diagnostics(hstmt, SQL_HANDLE_STMT);
+
+        if (read_state == ReadState::PartlyRead) {
+            EXPECT_TRUE(waitUntilQueryEnds(query_id))
+                << "query " << query_id << " still runs 10 s after the cursor was closed";
+        }
+    }
 };
 
 TEST_P(CloseCursorTest, StatementRunsAgainAfterClose)
 {
     const auto [method, execution, read_state] = GetParam();
-
-    // A result set much larger than the read buffers, so that a close before its end discards rows
-    // that the server already sends.
-    const std::size_t row_count = (read_state == ReadState::PartlyRead ? 1000000 : 3);
     const std::size_t rows_to_read = 3;
-    const auto query = numbersQuery(row_count);
+
+    // PartlyRead: a result set with no end. Its rows are in order: reads of system.numbers are not
+    // parallelized. max_execution_time stops the query on the server if the close does not.
+    const auto query = (read_state == ReadState::PartlyRead
+        ? std::string("SELECT toInt64(number) FROM system.numbers SETTINGS max_execution_time = 300")
+        : numbersQuery(rows_to_read));
 
     if (execution == Execution::Prepared) {
         STMT_OK(prepare(hstmt, query));
@@ -376,22 +429,17 @@ TEST_P(CloseCursorTest, StatementRunsAgainAfterClose)
     } else {
         STMT_OK(execDirect(hstmt, query));
     }
-
-    EXPECT_EQ(fetchRows(hstmt, rows_to_read), sequence(0, rows_to_read));
-    if (read_state == ReadState::ReadToEnd)
-        ASSERT_EQ(SQLFetch(hstmt), SQL_NO_DATA);
-
-    EXPECT_EQ(closeCursor(method), SQL_SUCCESS) << extract_diagnostics(hstmt, SQL_HANDLE_STMT);
+    readThenClose(method, read_state, rows_to_read);
 
     if (execution == Execution::Prepared) {
         // The statement is still prepared: it runs again with no new SQLPrepare and returns the rows from the start.
         STMT_OK(SQLExecute(hstmt));
-        EXPECT_EQ(fetchRows(hstmt, rows_to_read), sequence(0, rows_to_read));
+        readThenClose(method, read_state, rows_to_read);
     } else {
         STMT_OK(execDirect(hstmt, numbersQuery(3, 10)));
         EXPECT_EQ(fetchRows(hstmt), sequence(10, 3));
+        EXPECT_EQ(closeCursor(method), SQL_SUCCESS) << extract_diagnostics(hstmt, SQL_HANDLE_STMT);
     }
-    EXPECT_EQ(closeCursor(method), SQL_SUCCESS) << extract_diagnostics(hstmt, SQL_HANDLE_STMT);
 
     // Another statement of the same connection.
     SQLHSTMT other_stmt = nullptr;
@@ -436,6 +484,8 @@ TEST_F(CursorApiTest, FreeStmtCloseWithNoCursorSucceeds)
 // The ODBC 3.5 specification says that such a call has no effect at all, and unixODBC handles it as
 // SQLFreeStmt(SQL_CLOSE), so the test closes the cursor with SQLFreeStmt(SQL_CLOSE) before the next run:
 // that has no effect if no cursor is open.
+// Not tested: SQLCancel between fetches, which the driver handles as a close (#713), and the cancel of
+// a running query (#422).
 
 enum class CancelState {
     Allocated,
@@ -502,8 +552,9 @@ TEST_P(FetchBeforeExecuteTest, FunctionSequenceError)
 {
     const auto [function, prepared] = GetParam();
 
-    if (prepared)
+    if (prepared) {
         STMT_OK(prepare(hstmt, numbersQuery(3)));
+    }
 
     const auto rc = (function == FetchFunction::Fetch ? SQLFetch(hstmt) : SQLFetchScroll(hstmt, SQL_FETCH_NEXT, 0));
     EXPECT_EQ(rc, SQL_ERROR);
@@ -537,7 +588,8 @@ TEST_F(CursorApiTest, GetDataBeforeExecute)
     EXPECT_EQ(sqlState(hstmt), "HY010");
 }
 
-// 24000: the cursor is not positioned on a row, before the first fetch and after the end of the result set.
+// 24000: the cursor is not positioned on a row. Before the first fetch, the Driver Manager returns it.
+// After the end of the result set, the driver returns it (unixODBC also checks this case itself).
 TEST_F(CursorApiTest, GetDataWithNoCurrentRow)
 {
     SQLBIGINT value = 0;
