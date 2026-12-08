@@ -15,6 +15,8 @@
 #include "driver/platform/platform.h"
 #include "driver/test/gtest_env.h"
 
+#include <odbcinst.h>
+
 #include <nanodbc/nanodbc.h>
 
 #include <gtest/gtest.h>
@@ -104,16 +106,29 @@ protected:
         return toLower(connection.driver_name()).find("clickhouseodbcw") != std::string::npos;
     }
 
-    // The result format of the connection: the URL parameter default_format, which the driver
-    // sends. Newer servers also have it as a setting. An older server does not know that setting;
-    // then the format is the default of the driver, ODBCDriver2 (README), as the test DSNs do not
-    // set it.
-    std::string resultFormat() {
-        try {
-            return readString(connection, "SELECT getSetting('default_format')");
-        } catch (const nanodbc::database_error &) {
-            return "ODBCDriver2";
+    // The result format of the DSN (README, "URL query string"): the parameter default_format of
+    // the query string of its Url, or ODBCDriver2.
+    static std::string resultFormat() {
+        const auto & dsn = TestEnvironment::getInstance().getDSN();
+        char url[4096] = {};
+        SQLGetPrivateProfileString(dsn.c_str(), "Url", "", url, sizeof(url), "ODBC.INI");
+
+        const std::string text = url;
+        const auto query_start = text.find('?');
+        if (query_start != std::string::npos) {
+            std::size_t start = query_start + 1;
+            while (start <= text.size()) {
+                auto end = text.find('&', start);
+                if (end == std::string::npos)
+                    end = text.size();
+                const auto parameter = text.substr(start, end - start);
+                const auto equals = parameter.find('=');
+                if (equals != std::string::npos && toLower(parameter.substr(0, equals)) == "default_format")
+                    return parameter.substr(equals + 1);
+                start = end + 1;
+            }
         }
+        return "ODBCDriver2";
     }
 
     nanodbc::connection connection;
@@ -272,18 +287,23 @@ TEST_F(NanodbcTest, ReadsStringsOfDifferentLengths) {
             "SELECT name, length(value), (CASE WHEN 1 > 0 THEN 'ABC' ELSE 'ABCDEFG' END), count() OVER () "
             "FROM system.build_options",
             rowset_size);
-        const auto rows = readRows(result);
-        ASSERT_FALSE(rows.empty());
-        ASSERT_LT(static_cast<long>(rows.size()), rowset_size);
-        EXPECT_EQ(rows.at(0).at(3), std::to_string(rows.size()));
+        ASSERT_TRUE(result.next());
+        const auto count = result.get<long>(3);
+        ASSERT_GT(count, 0);
+        ASSERT_LT(count, rowset_size);
+        // The first fetch gives all rows.
+        ASSERT_EQ(result.rows(), count);
 
         std::vector<std::string> names;
-        for (const auto & row : rows) {
-            EXPECT_EQ(row.at(2), "ABC") << row.at(0);
-            names.push_back(row.at(0));
-        }
+        do {
+            EXPECT_EQ(result.get<std::string>(2), "ABC") << result.get<std::string>(0);
+            names.push_back(result.get<std::string>(0));
+        } while (result.next());
+        EXPECT_EQ(static_cast<long>(names.size()), count);
+
         std::sort(names.begin(), names.end());
-        EXPECT_EQ(std::adjacent_find(names.begin(), names.end()), names.end()) << "a name is read twice";
+        const auto duplicate = std::adjacent_find(names.begin(), names.end());
+        EXPECT_TRUE(duplicate == names.end()) << "read twice: " << *duplicate;
     }
 }
 

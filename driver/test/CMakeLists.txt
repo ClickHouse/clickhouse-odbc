@@ -282,6 +282,11 @@ function (declare_odbc_test_targets libname UNICODE)
             PRIVATE gtest
         )
 
+        # SQLGetPrivateProfileString: in unixODBC (linked through nanodbc), in odbccp32 on Windows.
+        if (OS_WINDOWS)
+            target_link_libraries (${nano-it-target} PRIVATE ODBC::Driver)
+        endif ()
+
         target_include_directories (${nano-it-target}
             PRIVATE ${PROJECT_BINARY_DIR} # for driver/platform/config_cmake.h
             PRIVATE ${PROJECT_SOURCE_DIR}
