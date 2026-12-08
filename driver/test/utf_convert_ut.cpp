@@ -263,7 +263,8 @@ TEST(UTFConvert, WideToUTF8) {
     EXPECT_EQ(utf::wideToUTF8(src.data(), src.size()), fromHex("61C3A9E6BCA2F09F9880"));
 }
 
-// A view that ends inside a sequence: the bytes after the view are not read.
+// A view that ends inside a sequence. The byte after the view (0xAC) would complete U+20AC, so a decoder that reads
+// past the view gives U+20AC.
 TEST(UTFConvert, IncompleteSequenceAtEndOfView) {
     const std::string_view euro_sign_prefix("\xE2\x82\xAC", 2);
     EXPECT_EQ(utf::utf8ToUTF32(euro_sign_prefix), std::u32string{ FFFD });
