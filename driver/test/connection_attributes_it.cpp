@@ -502,13 +502,15 @@ TEST_P(OdbcVersionTest, ReachesTheDriver)
         const auto pattern_tables = tables(pattern);
         for (const auto & [catalog, table] : pattern_tables) {
             EXPECT_EQ(table, "one") << pattern << ": " << catalog;
-            if (odbc_version == SQLINTEGER{SQL_OV_ODBC2})
+            if (odbc_version == SQLINTEGER{SQL_OV_ODBC2}) {
                 EXPECT_EQ(catalog, pattern) << table;
-            else
+            } else {
                 EXPECT_TRUE(matches_pattern(catalog, pattern.back())) << pattern << ": " << catalog << "." << table;
+            }
         }
-        if (pattern == "syst_m" && odbc_version != SQLINTEGER{SQL_OV_ODBC2})
+        if (pattern == "syst_m" && odbc_version != SQLINTEGER{SQL_OV_ODBC2}) {
             EXPECT_EQ(pattern_tables.count(system_one), 1u);
+        }
     }
 }
 
