@@ -33,6 +33,11 @@ jobs:
       CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
       TEST_DATABASE: ''
       LLVM_VERSION: 18
+      # The server image tag that test/docker-compose.yml starts.
+      CLICKHOUSE_VERSION: ${{ matrix.clickhouse_version }}
+
+    # A regression in the nightly server build must not block the release (`publish` needs this job).
+    continue-on-error: ${{ startsWith(matrix.clickhouse_version, 'head') }}
 
     strategy:
       fail-fast: false
@@ -42,6 +47,41 @@ jobs:
         compiler: [Clang, GCC]
         build_type: [Debug, Release]
         architecture: [x86_64]
+        # The supported ClickHouse server versions. The build configurations above run with the newest
+        # release. Each other version runs with one build configuration only, so that the server
+        # version does not multiply the build matrix.
+        clickhouse_version: ['26.11-alpine']
+        include:
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.10-alpine'
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.9-alpine'
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.8-alpine'  # LTS
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.3-alpine'  # LTS
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: 'head-alpine'  # nightly build of master
         # exclude:
         #   - os: ubuntu-18.04
         #     compiler: Clang
@@ -111,6 +151,22 @@ jobs:
       with:
         compose-file: source/test/docker-compose.yml
         down-flags: --volumes
+
+    - name: Check ClickHouse version
+      timeout-minutes: 5
+      run: |
+        # Wait for the server. Each attempt has a time limit, so that a request with no reply is retried.
+        curl -sS --fail --retry 30 --retry-delay 2 --retry-all-errors --max-time 10 -o /dev/null \
+          'http://localhost:8123/ping'
+        # One request with no retry: a retry would append its reply to the part of a reply that failed.
+        version=$(curl -sS --fail --max-time 10 'http://localhost:8123/?query=SELECT%20version()')
+        echo "ClickHouse $version (image tag $CLICKHOUSE_VERSION)"
+        expected=${CLICKHOUSE_VERSION%-alpine}
+        if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9.]+$ ||
+              ( $expected != head && $version != "$expected" && $version != "$expected".* ) ]]; then
+          echo "::error::The server is ClickHouse '$version', not $expected"
+          exit 1
+        fi
 
     - name: Configure
       run: |
@@ -332,6 +388,10 @@ jobs:
         pip install -r requirements.txt
 
     - name: Test - Run Python e2e tests for the ANSI driver
+      # pytest has no time limit of its own (ctest has one), and a step that times out fails. When
+      # the job times out instead, it is cancelled, and `continue-on-error` of the head cell does not
+      # apply.
+      timeout-minutes: 15
       working-directory: source/test
       env:
         DSN: "ClickHouse DSN (ANSI)"
@@ -342,6 +402,7 @@ jobs:
         pytest --log-level=DEBUG -v
 
     - name: Test - Run Python e2e tests for the Unicode driver
+      timeout-minutes: 15
       working-directory: source/test
       env:
         DSN: "ClickHouse DSN (Unicode)"
