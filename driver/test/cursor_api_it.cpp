@@ -335,9 +335,9 @@ INSTANTIATE_TEST_SUITE_P(
     }
 );
 
-// SQLCloseCursor and SQLFreeStmt(SQL_CLOSE) close the cursor and discard the pending results: the query of
-// a result set that is not read to its end stops on the server. The statement can then run again (a prepared
-// statement stays prepared), and the connection stays usable.
+// SQLCloseCursor and SQLFreeStmt(SQL_CLOSE) close the cursor and discard the pending results. The driver does
+// this by aborting the HTTP response, so the query of a result set that is not read to its end stops on the
+// server. The statement can then run again (a prepared statement stays prepared), and the connection stays usable.
 // Not tested: SQLCloseCursor with no open cursor must give 24000 (#712).
 
 enum class CloseMethod {
@@ -369,7 +369,7 @@ protected:
         // On a cluster (ClickHouse Cloud), the query can run on another replica.
         std::string processes = "system.processes";
         const auto cluster_nodes = std::stoi(*singleStringQuery(
-            "SELECT count() FROM system.clusters WHERE cluster NOT LIKE 'all_groups.%'"));
+            "SELECT count() FROM system.clusters WHERE cluster = 'default'"));
         if (cluster_nodes > 1)
             processes = "clusterAllReplicas(default, system.processes)";
         return "SELECT count() FROM " + processes + " WHERE query_id = '" + query_id + "'";
@@ -418,9 +418,9 @@ TEST_P(CloseCursorTest, StatementRunsAgainAfterClose)
     const std::size_t rows_to_read = 3;
 
     // PartlyRead: a result set with no end. Its rows are in order: reads of system.numbers are not
-    // parallelized. max_execution_time stops the query on the server if the close does not.
+    // parallelized. max_execution_time limits the query if a close reads the rest of the result.
     const auto query = (read_state == ReadState::PartlyRead
-        ? std::string("SELECT toInt64(number) FROM system.numbers SETTINGS max_execution_time = 300")
+        ? std::string("SELECT toInt64(number) FROM system.numbers SETTINGS max_execution_time = 60")
         : numbersQuery(rows_to_read));
 
     if (execution == Execution::Prepared) {
