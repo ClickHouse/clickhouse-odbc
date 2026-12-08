@@ -104,9 +104,16 @@ protected:
         return toLower(connection.driver_name()).find("clickhouseodbcw") != std::string::npos;
     }
 
-    // The result format of the connection (the setting default_format, which the driver sends).
+    // The result format of the connection: the URL parameter default_format, which the driver
+    // sends. Newer servers also have it as a setting. An older server does not know that setting;
+    // then the format is the default of the driver, ODBCDriver2 (README), as the test DSNs do not
+    // set it.
     std::string resultFormat() {
-        return readString(connection, "SELECT getSetting('default_format')");
+        try {
+            return readString(connection, "SELECT getSetting('default_format')");
+        } catch (const nanodbc::database_error &) {
+            return "ODBCDriver2";
+        }
     }
 
     nanodbc::connection connection;
