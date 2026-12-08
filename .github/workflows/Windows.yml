@@ -23,6 +23,9 @@ jobs:
 
     env:
       CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
+      # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
+      # (test/run_cloud_tests.*).
+      CLOUD_TEST_SHARDS: 8
       TEST_DATABASE: ''
 
     strategy:
@@ -133,6 +136,14 @@ jobs:
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" `
           -d "create database $database"
 
+        for ($i = 0; $i -lt [int]$env:CLOUD_TEST_SHARDS; $i++) {
+          curl.exe --fail-with-body -X POST `
+            "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" `
+            -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" `
+            -d "create database ${database}_$i"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+
         Write-Host "The test database name is: $database"
 
     - name: Register ODBC driver in Windows Registry
@@ -230,6 +241,18 @@ jobs:
           -Platform "$platform" `
           -SetPropertyValue @("Url=https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?database=$env:TEST_DATABASE", "Username=default", "Password=${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}", "Compression=1")
 
+
+        # One Cloud DSN for each shard of the Cloud tests, each with its own database (test/run_cloud_tests.ps1).
+        for ($i = 0; $i -lt [int]$env:CLOUD_TEST_SHARDS; $i++) {
+          foreach ($kind in "ANSI", "Unicode") {
+            Add-OdbcDsn `
+              -Name "ClickHouse AWS $kind ZSTD $i" `
+              -DriverName "ClickHouse ODBC Driver ($kind)" `
+              -DsnType "System" `
+              -Platform "$platform" `
+              -SetPropertyValue @("Url=https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?database=$($env:TEST_DATABASE)_$i", "Username=default", "Password=${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}", "Compression=1")
+          }
+        }
     - name: List enabled ODBC DSNs
       run: |
         Write-Host "List of enabled DSNs:"
@@ -267,12 +290,14 @@ jobs:
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)'
 
     - name: Test - Run C++ integration test in the Cloud
+      timeout-minutes: 30
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && matrix.architecture == 'x64' }}
       working-directory: ${{ github.workspace }}/build
       env:
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:PerformanceTest*:DateTime*:ScalarFunctionsTest.CONVERT
       run: |
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} --repeat until-pass:2 -R '.*-dsn-[45]$'
+        & "${{ github.workspace }}\source\test\run_cloud_tests.ps1" -Shards ([int]$env:CLOUD_TEST_SHARDS) `
+          -BinDir "driver\test\${{ matrix.build_type }}" -Dsns "ClickHouse AWS ANSI ZSTD", "ClickHouse AWS Unicode ZSTD"
 
     - name: Prepare Pythons dependencies
       if: ${{ matrix.architecture == 'x64' }}
@@ -312,3 +337,9 @@ jobs:
           "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" `
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" `
           -d "drop database if exists $env:TEST_DATABASE"
+        for ($i = 0; $i -lt [int]$env:CLOUD_TEST_SHARDS; $i++) {
+          curl.exe -X POST `
+            "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" `
+            -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" `
+            -d "drop database if exists $($env:TEST_DATABASE)_$i"
+        }

@@ -31,6 +31,9 @@ jobs:
 
     env:
       CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
+      # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
+      # (test/run_cloud_tests.*).
+      CLOUD_TEST_SHARDS: 8
       TEST_DATABASE: ''
       LLVM_VERSION: 18
       # The server image tag that test/docker-compose.yml starts.
@@ -275,6 +278,13 @@ jobs:
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
           -d "create database $database"
 
+        for ((i = 0; i < CLOUD_TEST_SHARDS; i++)); do
+          curl --fail-with-body -X POST \
+            "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
+            -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
+            -d "create database ${database}_$i"
+        done
+
     - name: Prepare ODBC ini configs
       run: |
         echo "Preparing ODBC ini configs"
@@ -364,6 +374,26 @@ jobs:
         Compression   = 1
         EOF
 
+        # One Cloud DSN for each shard of the Cloud tests, each with its own database (test/run_cloud_tests.sh).
+        if [ -n "$TEST_DATABASE" ]; then
+          for ((i = 0; i < CLOUD_TEST_SHARDS; i++)); do
+            for kind in ANSI Unicode; do
+              cat >> ${{ github.workspace }}/run/.odbc.ini <<-EOF
+        [ClickHouse AWS $kind ZSTD $i]
+        Driver        = ClickHouse ODBC Driver ($kind)
+        Description   = Test DSN for ClickHouse ODBC Driver ($kind), Cloud shard $i
+        Url           = https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?database=${TEST_DATABASE}_$i
+        Username      = default
+        Password      = ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}
+        DriverLog     = yes
+        DriverLogFile = ${{ github.workspace }}/run/clickhouse-odbc-driver-cloud-$i.log
+        Compression   = 1
+
+        EOF
+            done
+          done
+        fi
+
     - name: Test - Run C++ integration tests
       working-directory: ${{ github.workspace }}/build
       env:
@@ -378,6 +408,7 @@ jobs:
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
     - name: Test - Run C++ integration tests in the Cloud
+      timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
       env:
@@ -387,7 +418,8 @@ jobs:
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:PerformanceTest*:DateTime*:ScalarFunctionsTest.CONVERT
       run: |
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} --repeat until-pass:2 -R '-dsn-[45]'
+        bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
+          "ClickHouse AWS ANSI ZSTD" "ClickHouse AWS Unicode ZSTD"
 
     - name: Prepare Python dependencies
       working-directory: source/test
@@ -449,6 +481,12 @@ jobs:
           "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
           -d "drop database if exists $TEST_DATABASE"
+        for ((i = 0; i < CLOUD_TEST_SHARDS; i++)); do
+          curl -X POST \
+            "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
+            -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
+            -d "drop database if exists ${TEST_DATABASE}_$i"
+        done
 
   # Publishing is kept out of `build_and_test`, so the build, the tests and all the third-party code
   # they pull in never hold a token that can modify the release. This job runs no repository code.
