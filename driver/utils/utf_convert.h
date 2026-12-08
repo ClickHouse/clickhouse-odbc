@@ -161,8 +161,9 @@ inline std::string encodeUTF8(std::size_t size, Decode && decode) {
 
     char block[1024];
     char * cursor = block;
+    // The flush branch is [[unlikely]]: without it, clang does not inline this lambda into the decode loop.
     decode([&dest, &block, &cursor] (char32_t code_point) {
-        if (cursor > block + sizeof(block) - 4) { // A code point takes at most 4 bytes.
+        if (cursor > block + sizeof(block) - 4) [[unlikely]] { // A code point takes at most 4 bytes.
             dest.append(block, static_cast<std::size_t>(cursor - block));
             cursor = block;
         }
