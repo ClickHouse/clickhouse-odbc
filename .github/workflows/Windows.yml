@@ -78,7 +78,14 @@ jobs:
           -DBUILD_TESTING=YES
 
     - name: Build
-      run: cmake --build ${{ github.workspace }}/build --config ${{ matrix.build_type }}
+      # `--parallel` lets MSBuild build several projects at a time (/m). MSBuild reads these two properties
+      # from the environment: UseMultiToolTask also compiles the files of one project in parallel (most
+      # files are in a few large projects, such as OpenSSL), and EnforceProcessCountAcrossBuilds keeps the
+      # total number of compiler processes at the number of CPUs.
+      env:
+        UseMultiToolTask: 'true'
+        EnforceProcessCountAcrossBuilds: 'true'
+      run: cmake --build ${{ github.workspace }}/build --config ${{ matrix.build_type }} --parallel
 
     - name: Check driver does not depend on the Visual C++ Redistributable
       working-directory: ${{ github.workspace }}/build/driver/${{ matrix.build_type }}
