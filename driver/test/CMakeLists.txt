@@ -93,6 +93,7 @@ function (declare_odbc_test_targets libname UNICODE)
         scalar_functions_it.cpp
         sql_compatibility_settings_it.cpp
         utf_conversion_it.cpp
+        connection_attributes_it.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
