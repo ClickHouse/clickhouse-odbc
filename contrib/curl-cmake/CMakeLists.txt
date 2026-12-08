@@ -10,10 +10,12 @@
 #  - The source list is taken from curl's lib/Makefile.inc, so new or removed files need no change
 #    here.
 #  - config/curl_config.h has to be checked against what curl's own CMake generates on each
-#    platform (Linux, macOS, Windows), configured with the same features: HTTP_ONLY, the
-#    CURL_DISABLE_* options listed in config/curl_config.h, no zlib/brotli/zstd/nghttp2/libidn2/
-#    libpsl/libssh, threaded resolver, OpenSSL (with CURL_CA_BUNDLE=none, CURL_CA_PATH=none,
-#    CURL_CA_FALLBACK=ON) or Schannel. New HAVE_* checks that curl added must be reviewed.
+#    platform (Linux, macOS, Windows), configured with the same features: the CURL_DISABLE_*
+#    options listed in config/curl_config.h, no NTLM, no zlib/brotli/zstd/nghttp2/libidn2/libpsl/
+#    libssh, threaded resolver, OpenSSL (with CURL_CA_BUNDLE=none, CURL_CA_PATH=none,
+#    CURL_CA_FALLBACK=ON) or Schannel. New HAVE_* checks that curl added must be reviewed, and so
+#    must macros that curl renamed or removed: a macro that curl no longer reads does not break
+#    the build. driver/test/curl_ut.cpp checks the protocols and features of the resulting library.
 
 set (CURL_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../curl")
 

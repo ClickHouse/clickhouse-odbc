@@ -85,6 +85,7 @@ jobs:
         -DTEST_DSN_LIST="ClickHouse DSN (ANSI);ClickHouse DSN (Unicode);ClickHouse DSN (ANSI) ZSTD;ClickHouse DSN (Unicode) ZSTD"
         -DSANITIZE=${{ matrix.checker != 'valgrind' && matrix.checker || '' }}
         -DBUILD_TESTING=YES
+        -DCH_ODBC_TEST_TLS=ON
 
     - name: Build
       run: >
@@ -92,10 +93,16 @@ jobs:
         CXX=/usr/lib/llvm-20/bin/clang++
         cmake --build ${{ github.workspace }}/build --config ${{ matrix.build_type }} --parallel $(nproc)
 
+    - name: Generate the TLS test certificates
+      run: ${{ github.workspace }}/source/test/tls/gen-certs.sh
+
     - name: Start ClickHouse in Docker
       uses: hoverkraft-tech/compose-action@v2.0.1
       with:
-        compose-file: source/test/docker-compose.yml
+        # docker-compose.tls.yml adds the TLS endpoints of the TLS integration tests.
+        compose-file: |
+          source/test/docker-compose.yml
+          source/test/docker-compose.tls.yml
         down-flags: --volumes
 
     - name: Prepare ODBC ini configs
@@ -164,7 +171,7 @@ jobs:
         export ODBCSYSINI=
         export ODBCINSTINI="${{ github.workspace }}/run/.odbcinst.ini"
         export ODBCINI="${{ github.workspace }}/run/.odbc.ini"
-        ctest --output-on-failure --build-config ${{ matrix.build_type }}
+        ctest --output-on-failure --build-config ${{ matrix.build_type }} -LE tls
 
     - name: Test - Run C++ integration tests under Valgrind
       if: ${{ matrix.checker == 'valgrind' }}
@@ -186,3 +193,42 @@ jobs:
           echo "::endgroup::"
         done
         exit $rc
+
+    - name: Test - Run C++ TLS integration tests
+      working-directory: ${{ github.workspace }}/build
+      timeout-minutes: 60
+      env:
+        CH_ODBC_TLS_TEST_URL_TEST_CA: https://localhost:8443
+        CH_ODBC_TLS_TEST_URL_OTHER_CA: https://localhost:8444
+        CH_ODBC_TLS_TEST_URL_WRONG_HOST: https://localhost:8445
+        CH_ODBC_TLS_TEST_URL_CLIENT_CERTIFICATE: https://localhost:8446
+        CH_ODBC_TLS_TEST_CERTS: ${{ github.workspace }}/source/test/tls/certs
+      run: |
+        # The case SystemStore needs the test CA in the system store. It is removed again after the tests.
+        ca=/usr/local/share/ca-certificates/clickhouse-odbc-test-ca.crt
+        sudo cp "$CH_ODBC_TLS_TEST_CERTS/ca.crt" "$ca"
+        sudo update-ca-certificates
+        status=0
+        if [[ "${{ matrix.checker }}" != valgrind ]]; then
+          ctest --output-on-failure --no-tests=error --build-config ${{ matrix.build_type }} -L tls || status=$?
+        else
+          # Each case in a process of its own, as in the ctest entries: TLS state in the process can
+          # change the result of another case (driver/test/tls_it.cpp).
+          for exe in ./driver/test/clickhouse-odbc-tls-it ./driver/test/clickhouse-odbcw-tls-it; do
+            if ! cases=$("$exe" --gtest_list_tests | awk '/^[^ ]/ { suite = $1 } /^  / { print suite $1 }') ||
+               [[ -z "$cases" ]]; then
+              echo "::error::$exe lists no test cases"
+              status=1
+              continue
+            fi
+            for case in $cases; do
+              echo "::group::$exe $case"
+              valgrind --tool=memcheck --error-exitcode=1 --track-origins=yes --gen-suppressions=all \
+                "$exe" --gtest_filter="$case" || status=1
+              echo "::endgroup::"
+            done
+          done
+        fi
+        sudo rm "$ca"
+        sudo update-ca-certificates --fresh
+        exit $status
