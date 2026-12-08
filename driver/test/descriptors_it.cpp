@@ -756,7 +756,8 @@ TEST_F(DescriptorTest, ExplicitArdIsUsedForFetch) {
 }
 
 // An explicitly allocated APD is used by SQLExecDirect. A second statement can share it; its own IPD gives the SQL
-// type of the parameter.
+// type of the parameter. (unixODBC answers SQLGetStmtAttr for SQL_ATTR_APP_PARAM_DESC and SQL_ATTR_APP_ROW_DESC from
+// its own state; the results of the queries show what the driver uses.)
 TEST_F(DescriptorTest, ExplicitApdIsUsedForExecute) {
     auto desc = allocDescriptor();
     STMT_OK(SQLSetStmtAttr(hstmt, SQL_ATTR_APP_PARAM_DESC, desc, SQL_IS_POINTER));
