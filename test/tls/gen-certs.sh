@@ -1,41 +1,60 @@
 #!/usr/bin/env bash
 # Generates the certificates for the TLS integration tests (driver/test/tls_it.cpp) and for the
-# TLS test server (test/docker-compose.tls.yml). Run it before the server starts.
+# TLS test server (test/docker-compose.tls.yml). Run it before the server starts, and restart the
+# server after each run.
 #
 #   test/tls/gen-certs.sh [<output directory>]     (default: test/tls/certs, git-ignored)
 #
 # The files are new on each run, so that no key is in the repository and no certificate expires.
-# They are test keys only: all files are readable by everyone, so that the server in the container
-# can read them.
+# The certificates are valid for one day, and the CA keys are deleted, so that no other
+# certificate can be signed with them. The server keys are readable by everyone, so that the
+# server in the container can read them. The script replaces only the files that it writes.
 #
-#   ca.crt                     test CA
-#   ca-dir/                    ca.crt in a hashed directory (`openssl rehash`), for CALocation=<dir>
-#   server.crt, server.key     signed by the test CA, for localhost and 127.0.0.1
-#   wrong-host.crt, .key       signed by the test CA, for another host name only
-#   untrusted-ca.crt           a second CA that the tests do not trust
-#   untrusted.crt, .key        signed by the untrusted CA, for localhost and 127.0.0.1
-#   client.crt, client.key     client certificate, signed by the test CA
+#   ca.crt                         the test CA
+#   server.crt, server.key         signed by the test CA, for localhost and 127.0.0.1
+#   ip-only.crt, ip-only.key       signed by the test CA, for 127.0.0.1 only
+#   client.crt, client.key         client certificate, signed by the test CA
+#   other-ca.crt                   another CA
+#   other-ca-dir/                  other-ca.crt in a hashed directory (`openssl rehash`)
+#   other-server.crt, .key         signed by the other CA, for localhost and 127.0.0.1
 
 set -euo pipefail
 
 out=${1:-"$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/certs"}
-days=30
+days=1
 
-rm -rf "$out"
-mkdir -p "$out/ca-dir"
+files=(ca.crt ca.key server.crt server.key ip-only.crt ip-only.key client.crt client.key
+       other-ca.crt other-ca.key other-server.crt other-server.key)
+
+mkdir -p "$out"
+if [[ ! -w "$out" ]]; then
+    echo "$out is not writable (a server that started before this script can create it as root)" >&2
+    exit 1
+fi
 cd "$out"
+rm -f "${files[@]}" ./*.csr
+rm -rf other-ca-dir
+
+# Runs a command, and shows its output only when it fails (openssl writes progress to stderr).
+quiet() {
+    local output
+    if ! output=$("$@" 2>&1); then
+        echo "$output" >&2
+        return 1
+    fi
+}
 
 new_ca() {  # <name> <subject>
-    openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days "$days" \
+    quiet openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days "$days" \
         -keyout "$1.key" -out "$1.crt" -subj "$2" \
         -addext "basicConstraints=critical,CA:TRUE" \
-        -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+        -addext "keyUsage=critical,keyCertSign,cRLSign"
 }
 
 new_cert() {  # <name> <subject> <CA name> <extensions>
-    openssl req -newkey rsa:2048 -nodes -sha256 -keyout "$1.key" -out "$1.csr" -subj "$2" 2>/dev/null
-    openssl x509 -req -sha256 -days "$days" -in "$1.csr" -CA "$3.crt" -CAkey "$3.key" \
-        -set_serial "0x$(openssl rand -hex 16)" -extfile <(printf '%s\n' "$4") -out "$1.crt" 2>/dev/null
+    quiet openssl req -newkey rsa:2048 -nodes -sha256 -keyout "$1.key" -out "$1.csr" -subj "$2"
+    quiet openssl x509 -req -sha256 -days "$days" -in "$1.csr" -CA "$3.crt" -CAkey "$3.key" \
+        -set_serial "0x$(openssl rand -hex 16)" -extfile <(printf '%s\n' "$4") -out "$1.crt"
     rm "$1.csr"
 }
 
@@ -44,21 +63,22 @@ server_ext() {  # <subjectAltName>
 }
 
 new_ca ca "/CN=clickhouse-odbc test CA"
-new_ca untrusted-ca "/CN=clickhouse-odbc untrusted test CA"
+new_ca other-ca "/CN=clickhouse-odbc other test CA"
 
 new_cert server "/CN=localhost" ca "$(server_ext 'DNS:localhost,IP:127.0.0.1')"
-new_cert wrong-host "/CN=wrong-host.invalid" ca "$(server_ext 'DNS:wrong-host.invalid')"
-new_cert untrusted "/CN=localhost" untrusted-ca "$(server_ext 'DNS:localhost,IP:127.0.0.1')"
+new_cert ip-only "/CN=127.0.0.1" ca "$(server_ext 'IP:127.0.0.1')"
+new_cert other-server "/CN=localhost" other-ca "$(server_ext 'DNS:localhost,IP:127.0.0.1')"
 new_cert client "/CN=clickhouse-odbc-test-client" ca \
     "$(printf 'basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=clientAuth')"
 
-# The CA keys are not needed after this point.
-rm ca.key untrusted-ca.key
+rm ca.key other-ca.key
 
-cp ca.crt ca-dir/
-openssl rehash ca-dir
+mkdir other-ca-dir
+cp other-ca.crt other-ca-dir/
+openssl rehash other-ca-dir
 
-chmod 755 . ca-dir
+chmod 755 . other-ca-dir
 chmod 644 ./*.crt ./*.key
+chmod 600 client.key  # read by the tests only
 
 echo "TLS test certificates written to $out"

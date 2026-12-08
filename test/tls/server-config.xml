@@ -23,27 +23,27 @@
       <type>http</type>
     </tls_test_http>
 
-    <!-- 8444: a certificate of a CA that the tests do not trust. -->
-    <tls_test_untrusted>
+    <!-- 8444: a certificate of the other CA, for localhost and 127.0.0.1. -->
+    <tls_test_other_ca>
       <type>tls</type>
       <impl>tls_test_http</impl>
       <port>8444</port>
-      <certificateFile>/etc/clickhouse-server/certs/untrusted.crt</certificateFile>
-      <privateKeyFile>/etc/clickhouse-server/certs/untrusted.key</privateKeyFile>
+      <certificateFile>/etc/clickhouse-server/certs/other-server.crt</certificateFile>
+      <privateKeyFile>/etc/clickhouse-server/certs/other-server.key</privateKeyFile>
       <verificationMode>none</verificationMode>
       <loadDefaultCAFile>false</loadDefaultCAFile>
-    </tls_test_untrusted>
+    </tls_test_other_ca>
 
-    <!-- 8445: a certificate of the test CA for another host name. -->
-    <tls_test_wrong_host>
+    <!-- 8445: a certificate of the test CA for 127.0.0.1 only, not for localhost. -->
+    <tls_test_ip_only>
       <type>tls</type>
       <impl>tls_test_http</impl>
       <port>8445</port>
-      <certificateFile>/etc/clickhouse-server/certs/wrong-host.crt</certificateFile>
-      <privateKeyFile>/etc/clickhouse-server/certs/wrong-host.key</privateKeyFile>
+      <certificateFile>/etc/clickhouse-server/certs/ip-only.crt</certificateFile>
+      <privateKeyFile>/etc/clickhouse-server/certs/ip-only.key</privateKeyFile>
       <verificationMode>none</verificationMode>
       <loadDefaultCAFile>false</loadDefaultCAFile>
-    </tls_test_wrong_host>
+    </tls_test_ip_only>
 
     <!-- 8446: the certificate of 8443, and the client must present a certificate of the test CA. -->
     <tls_test_client_certificate>

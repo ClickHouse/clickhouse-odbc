@@ -377,22 +377,6 @@ jobs:
         fi
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
-    - name: Test - Run C++ TLS integration tests
-      working-directory: ${{ github.workspace }}/build
-      env:
-        CH_ODBC_TLS_TEST_URL_TRUSTED: https://localhost:8443
-        CH_ODBC_TLS_TEST_URL_UNTRUSTED: https://localhost:8444
-        CH_ODBC_TLS_TEST_URL_WRONG_HOST: https://localhost:8445
-        CH_ODBC_TLS_TEST_URL_CLIENT_CERTIFICATE: https://localhost:8446
-        CH_ODBC_TLS_TEST_CERTS: ${{ github.workspace }}/source/test/tls/certs
-      run: |
-        # The test CA goes into the system store only for the case SystemStore: with it there, a
-        # connection that ignores CALocation would pass the other cases.
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} -L tls -E 'SystemStore'
-        sudo cp "$CH_ODBC_TLS_TEST_CERTS/ca.crt" /usr/local/share/ca-certificates/clickhouse-odbc-test-ca.crt
-        sudo update-ca-certificates
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} -L tls -R 'SystemStore'
-
     - name: Test - Run C++ integration tests in the Cloud
       working-directory: ${{ github.workspace }}/build
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
@@ -434,6 +418,25 @@ jobs:
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
       run: |
         pytest --log-level=DEBUG -v
+
+    - name: Test - Run C++ TLS integration tests
+      working-directory: ${{ github.workspace }}/build
+      env:
+        CH_ODBC_TLS_TEST_URL_TEST_CA: https://localhost:8443
+        CH_ODBC_TLS_TEST_URL_OTHER_CA: https://localhost:8444
+        CH_ODBC_TLS_TEST_URL_WRONG_HOST: https://localhost:8445
+        CH_ODBC_TLS_TEST_URL_CLIENT_CERTIFICATE: https://localhost:8446
+        CH_ODBC_TLS_TEST_CERTS: ${{ github.workspace }}/source/test/tls/certs
+      run: |
+        # The case SystemStore needs the test CA in the system store. It is removed again after the tests.
+        ca=/usr/local/share/ca-certificates/clickhouse-odbc-test-ca.crt
+        sudo cp "$CH_ODBC_TLS_TEST_CERTS/ca.crt" "$ca"
+        sudo update-ca-certificates
+        status=0
+        ctest --output-on-failure --no-tests=error --build-config ${{ matrix.build_type }} -L tls || status=$?
+        sudo rm "$ca"
+        sudo update-ca-certificates --fresh
+        exit $status
 
     - name: Drop Test Database
       if: always() && env.CLOUD_TESTS_ENABLED == 'true' && env.TEST_DATABASE != ''

@@ -3,14 +3,14 @@
 #   test/tls/gen-certs.sh
 #   docker compose -f test/docker-compose.yml -f test/docker-compose.tls.yml up -d
 #
-# The endpoints are described in tls/server-config.xml.
+# The endpoints are described in tls/server-config.xml. They listen on the loopback interface only.
 services:
     clickhouse:
         ports:
-            - '8443:8443'
-            - '8444:8444'
-            - '8445:8445'
-            - '8446:8446'
+            - '127.0.0.1:8443:8443'
+            - '127.0.0.1:8444:8444'
+            - '127.0.0.1:8445:8445'
+            - '127.0.0.1:8446:8446'
         volumes:
             - './tls/server-config.xml:/etc/clickhouse-server/config.d/tls.xml:z'
             - './tls/certs:/etc/clickhouse-server/certs:z'
