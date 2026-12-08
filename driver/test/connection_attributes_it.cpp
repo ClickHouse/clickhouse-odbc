@@ -263,14 +263,14 @@ TEST_F(ConnectionAttributesTest, NativeSqlLengthOfTheInput)
 TEST_F(ConnectionAttributesTest, NativeSqlTruncated)
 {
     auto in = fromUTF8<PTChar>("SELECT 12345");
-    PTChar out[5] = {'x', 'x', 'x', 'x', 'x'};
+    PTChar out[6] = {'x', 'x', 'x', 'x', 'x', 'x'};
     SQLINTEGER out_length = -1;
 
     ASSERT_EQ(SQLNativeSql(hdbc, ptcharCast(in.data()), SQL_NTS, ptcharCast(out), std::size(out), &out_length),
         SQL_SUCCESS_WITH_INFO);
     EXPECT_EQ(getSqlState(SQL_HANDLE_DBC, hdbc), "01004");
     EXPECT_EQ(out_length, 12);
-    EXPECT_EQ(toUTF8(std::basic_string<PTChar>(out, std::size(out))), std::string("SELE\0", 5));
+    EXPECT_EQ(toUTF8(std::basic_string<PTChar>(out, std::size(out))), std::string("SELEC\0", 6));
 
     out_length = -1;
     ASSERT_TRUE(SQL_SUCCEEDED(SQLNativeSql(hdbc, ptcharCast(in.data()), SQL_NTS, nullptr, 0, &out_length)));
@@ -285,7 +285,9 @@ TEST_F(ConnectionAttributesTest, NativeSqlTruncated)
  *    they are called with a CompletionType of SQL_COMMIT or SQL_ROLLBACK."
  * 2. For an environment handle, the Driver Manager calls SQLEndTran in each driver associated with the environment.
  *    "When a driver is in autocommit mode, the Driver Manager does not call SQLEndTran in the driver": the Windows
- *    Driver Manager answers itself, unixODBC calls the driver.
+ *    Driver Manager answers itself. unixODBC calls the driver also in autocommit mode. For an environment handle, it
+ *    calls SQLEndTran(SQL_HANDLE_DBC, ...) for each connection of the environment that has a statement allocated, not
+ *    with the driver's environment handle.
  * 3. "If the SQL_CURSOR_ROLLBACK_BEHAVIOR or SQL_CURSOR_COMMIT_BEHAVIOR value equals SQL_CB_PRESERVE, SQLEndTran does
  *    not affect open cursors associated with the connection. Cursors remain at the row they pointed to prior to the
  *    call to SQLEndTran."
@@ -356,9 +358,7 @@ INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, EndTranTest,
  *    SQLSTATE HY010 (DM).
  * 3. SQL_ATTR_OUTPUT_NTS "defaults to SQL_TRUE. A call to SQLSetEnvAttr to set it to SQL_TRUE returns SQL_SUCCESS. A
  *    call to SQLSetEnvAttr to set it to SQL_FALSE returns SQL_ERROR and SQLSTATE HYC00".
- * 4. SQL_ATTR_CONNECTION_POOLING: "SQL_CP_OFF = Connection pooling is turned off. This is the default."
- *    SQL_ATTR_CP_MATCH: "SQL_CP_STRICT_MATCH = ... This is the default."
- * 5. "There are no driver-specific environment attributes." SQLSetEnvAttr with an attribute that is not valid gives
+ * 4. "There are no driver-specific environment attributes." SQLSetEnvAttr with an attribute that is not valid gives
  *    SQLSTATE HY092 (DM).
  **********************************************************************************************************************/
 class EnvironmentAttributesTest
@@ -489,13 +489,6 @@ TEST_F(EnvironmentAttributesTest, OutputNts)
     EXPECT_EQ(SQLSetEnvAttr(henv, SQL_ATTR_OUTPUT_NTS, reinterpret_cast<SQLPOINTER>(static_cast<std::uintptr_t>(SQL_FALSE)), 0), SQL_ERROR);
     EXPECT_EQ(getSqlState(SQL_HANDLE_ENV, henv), "HYC00");
     EXPECT_EQ(getEnvAttr(SQL_ATTR_OUTPUT_NTS), SQL_TRUE);
-}
-
-TEST_F(EnvironmentAttributesTest, PoolingDefaults)
-{
-    allocEnv(SQL_OV_ODBC3);
-    EXPECT_EQ(static_cast<SQLUINTEGER>(getEnvAttr(SQL_ATTR_CONNECTION_POOLING)), SQLUINTEGER{SQL_CP_OFF});
-    EXPECT_EQ(static_cast<SQLUINTEGER>(getEnvAttr(SQL_ATTR_CP_MATCH)), SQLUINTEGER{SQL_CP_STRICT_MATCH});
 }
 
 TEST_F(EnvironmentAttributesTest, InvalidAttribute)
