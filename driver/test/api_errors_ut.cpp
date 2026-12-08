@@ -29,37 +29,53 @@ struct DiagRecord {
     std::string message;
 };
 
+// Reads a whole record: when the message does not fit, reads it again into a buffer of the returned length.
 DiagRecord getDiagRec(SQLSMALLINT handle_type, SQLHANDLE handle, SQLSMALLINT record_number) {
     DiagRecord record;
     PTChar sqlstate[6] = {};
-    PTChar message[1024] = {};
+    std::vector<PTChar> message(256);
     SQLSMALLINT message_length = 0;
 
-    record.rc = impl::GetDiagRec(
-        handle_type, handle, record_number,
-        ptcharCast(sqlstate), &record.native,
-        ptcharCast(message), static_cast<SQLSMALLINT>(std::size(message)), &message_length
-    );
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        record.rc = impl::GetDiagRec(
+            handle_type, handle, record_number,
+            ptcharCast(sqlstate), &record.native,
+            ptcharCast(message.data()), static_cast<SQLSMALLINT>(message.size()), &message_length
+        );
+        if (record.rc != SQL_SUCCESS_WITH_INFO || message_length < static_cast<SQLSMALLINT>(message.size()))
+            break;
+        message.resize(static_cast<std::size_t>(message_length) + 1);
+    }
 
-    if (SQL_SUCCEEDED(record.rc)) {
+    if (record.rc == SQL_SUCCESS) {
         record.sqlstate = toUTF8(PTString(sqlstate));
-        record.message = toUTF8(PTString(message, message_length));
+        record.message = toUTF8(PTString(message.data(), message_length));
     }
 
     return record;
 }
 
+// The caller initializes `value` to a value that the call must overwrite.
 template <typename T>
 SQLRETURN getDiagFieldNum(SQLSMALLINT handle_type, SQLHANDLE handle, SQLSMALLINT record_number, SQLSMALLINT field, T & value) {
-    value = T{};
     return impl::GetDiagField(handle_type, handle, record_number, field, &value, 0, nullptr);
 }
 
+// Reads a whole character field: when it does not fit, reads it again into a buffer of the returned length.
 SQLRETURN getDiagFieldString(SQLSMALLINT handle_type, SQLHANDLE handle, SQLSMALLINT record_number, SQLSMALLINT field, std::string & value) {
-    PTChar buffer[1024] = {};
+    std::vector<PTChar> buffer(256);
     SQLSMALLINT length = 0;
-    const auto rc = impl::GetDiagField(handle_type, handle, record_number, field, buffer, sizeof(buffer), &length);
-    value = (SQL_SUCCEEDED(rc) ? toUTF8(PTString(buffer, length / sizeof(PTChar))) : std::string{});
+    SQLRETURN rc = SQL_ERROR;
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        rc = impl::GetDiagField(handle_type, handle, record_number, field, buffer.data(),
+            static_cast<SQLSMALLINT>(buffer.size() * sizeof(PTChar)), &length);
+        if (rc != SQL_SUCCESS_WITH_INFO || length < static_cast<SQLSMALLINT>(buffer.size() * sizeof(PTChar)))
+            break;
+        buffer.resize(static_cast<std::size_t>(length) / sizeof(PTChar) + 1);
+    }
+
+    value = (rc == SQL_SUCCESS ? toUTF8(PTString(buffer.data(), length / sizeof(PTChar))) : std::string{});
     return rc;
 }
 
@@ -143,16 +159,25 @@ class ApiErrorsBufferLengthTest
 
 // SQLBindCol: "HY090 Invalid string or buffer length: (DM) The value specified for the argument BufferLength was less
 // than 0." The driver checks it too. "If the call to SQLBindCol fails, ... the value of the SQL_DESC_COUNT field of the
-// ARD is unchanged."
+// ARD is unchanged." Column 1 is bound before, so a call that drops the earlier bindings fails the test too.
 TEST_P(ApiErrorsBufferLengthTest, BindColNegativeBufferLength) {
+    char bound_buffer[16] = {};
+    SQLLEN bound_indicator = 0;
+    ASSERT_EQ(impl::BindCol(hstmt, 1, SQL_C_CHAR, bound_buffer, sizeof(bound_buffer), &bound_indicator), SQL_SUCCESS);
+
     char buffer[16] = {};
     SQLLEN indicator = 0;
-    const auto rc = impl::BindCol(hstmt, 1, GetParam().first, buffer, -1, &indicator);
+    const auto rc = impl::BindCol(hstmt, 2, GetParam().first, buffer, -1, &indicator);
     expectError(SQL_HANDLE_STMT, hstmt, rc, "HY090");
 
+    const auto ard = getStatementDescriptor(hstmt, SQL_ATTR_APP_ROW_DESC);
     SQLSMALLINT count = -1;
-    ASSERT_EQ(impl::GetDescField(getStatementDescriptor(hstmt, SQL_ATTR_APP_ROW_DESC), 0, SQL_DESC_COUNT, &count, SQL_IS_SMALLINT, nullptr), SQL_SUCCESS);
-    EXPECT_EQ(count, 0);
+    ASSERT_EQ(impl::GetDescField(ard, 0, SQL_DESC_COUNT, &count, SQL_IS_SMALLINT, nullptr), SQL_SUCCESS);
+    EXPECT_EQ(count, 1);
+
+    SQLPOINTER data_ptr = nullptr;
+    ASSERT_EQ(impl::GetDescField(ard, 1, SQL_DESC_DATA_PTR, &data_ptr, SQL_IS_POINTER, nullptr), SQL_SUCCESS);
+    EXPECT_EQ(data_ptr, static_cast<SQLPOINTER>(bound_buffer));
 }
 
 // SQLBindParameter: "HY090 Invalid string or buffer length: (DM) The value in BufferLength was less than 0." The driver
@@ -433,6 +458,46 @@ TEST_F(ApiErrorsTest, GetDiagRecAndGetDiagFieldAgree) {
     SQLINTEGER native = -1;
     ASSERT_EQ(getDiagFieldNum(SQL_HANDLE_STMT, hstmt, 1, SQL_DIAG_NATIVE, native), SQL_SUCCESS);
     EXPECT_EQ(native, record.native);
+}
+
+// SQLGetDiagRec, SQLGetDiagField: "An application can scan all diagnostic records by incrementing RecNumber". "SQL_NO_DATA:
+// RecNumber was greater than the number of diagnostic records". With two records on the handle, each is read by its
+// number, SQL_DIAG_NUMBER is 2, and record 3 gives SQL_NO_DATA. The second record is added through the statement object:
+// no ODBC call on a handle without a server posts two records.
+TEST_F(ApiErrorsTest, TwoRecords) {
+    failWithInvalidDescriptorIndex();
+    ASSERT_EQ(getDiagNumber(SQL_HANDLE_STMT, hstmt), 1);
+    ASSERT_EQ(CALL_WITH_TYPED_HANDLE_SKIP_DIAG(SQL_HANDLE_STMT, hstmt, [] (Statement & statement) {
+        statement.fillDiag("01000", "second diagnostic record", 37);
+        return SQL_SUCCESS;
+    }), SQL_SUCCESS);
+
+    EXPECT_EQ(getDiagNumber(SQL_HANDLE_STMT, hstmt), 2);
+    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 1).sqlstate, "07009");
+
+    const auto second = getDiagRec(SQL_HANDLE_STMT, hstmt, 2);
+    ASSERT_EQ(second.rc, SQL_SUCCESS);
+    EXPECT_EQ(second.sqlstate, "01000");
+    EXPECT_EQ(second.native, 37);
+    EXPECT_EQ(second.message, "second diagnostic record");
+
+    std::string sqlstate;
+    EXPECT_EQ(getDiagFieldString(SQL_HANDLE_STMT, hstmt, 2, SQL_DIAG_SQLSTATE, sqlstate), SQL_SUCCESS);
+    EXPECT_EQ(sqlstate, "01000");
+    SQLINTEGER native = -1;
+    EXPECT_EQ(getDiagFieldNum(SQL_HANDLE_STMT, hstmt, 2, SQL_DIAG_NATIVE, native), SQL_SUCCESS);
+    EXPECT_EQ(native, 37);
+
+    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 3).rc, SQL_NO_DATA);
+    EXPECT_EQ(getDiagFieldString(SQL_HANDLE_STMT, hstmt, 3, SQL_DIAG_SQLSTATE, sqlstate), SQL_NO_DATA);
+
+    // The next call on the handle replaces both records.
+    char buffer[16] = {};
+    SQLLEN indicator = 0;
+    ASSERT_EQ(impl::BindCol(hstmt, 1, SQL_C_CHAR, buffer, sizeof(buffer), &indicator), SQL_SUCCESS);
+    EXPECT_EQ(getDiagNumber(SQL_HANDLE_STMT, hstmt), 0);
+    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 1).rc, SQL_NO_DATA);
+    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 2).rc, SQL_NO_DATA);
 }
 
 class ApiErrorsStatementOnlyDiagFieldTest
