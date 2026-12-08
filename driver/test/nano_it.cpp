@@ -4,11 +4,12 @@
 //
 // nanodbc is built as an ANSI library: its strings are narrow and it calls the ANSI functions. The
 // tests run with each DSN of TEST_DSN_LIST, so also with the Unicode driver. On Linux, the ANSI
-// functions take UTF-8 text (test/clickhouse-test-runner/README.md, "Why the ANSI driver"); macOS
-// uses the same Driver Manager, unixODBC. For the Unicode driver, the Driver Manager converts the
-// text of the ANSI functions (the query, the column names) to UTF-16 itself, and the bundled
-// unixODBC does not read that text as UTF-8. So most queries use ASCII text only, and make the
-// non-ASCII values with char().
+// functions take UTF-8 text (test/clickhouse-test-runner/README.md, "Why the ANSI driver"). The
+// tests read UTF-8 on macOS too, where the Driver Manager is also the bundled unixODBC (built
+// without iconv there). For the Unicode driver, the Driver Manager converts the text of the ANSI
+// functions (the query, the column names) to UTF-16 itself, and the bundled unixODBC does not read
+// that text as UTF-8. So most queries use ASCII text only, and make the non-ASCII values with
+// char().
 
 #include "driver/platform/config_cmake.h"
 #include "driver/platform/platform.h"
@@ -323,7 +324,9 @@ TEST_F(NanodbcTest, ReadsValuesAsLongAsTheColumnSize) {
     // reports. A value as long as the column size, in characters of 4 bytes each, must be read
     // completely, also the column after it, and also in a rowset of 2 rows. The test makes the
     // column size small with the connection attribute StringMaxLength; the ASSERT checks that
-    // precondition.
+    // precondition. A buffer that is too small (nanodbc without NANODBC_OVERALLOCATE_CHAR) makes
+    // nanodbc read the value again with SQLGetData; with a rowset of 2 rows, that gives a wrong
+    // second row.
     nanodbc::connection short_strings(connectionString(";StringMaxLength=8"));
 
     const std::string emojis = repeat("\xF0\x9F\x98\x80", 8);
