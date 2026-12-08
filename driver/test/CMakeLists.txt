@@ -90,6 +90,7 @@ function (declare_odbc_test_targets libname UNICODE)
         error_handling_it.cpp
         scalar_functions_it.cpp
         sql_compatibility_settings_it.cpp
+        connection_attributes_it.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
