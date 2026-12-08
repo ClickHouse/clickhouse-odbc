@@ -88,6 +88,25 @@ TEST_F(ConnectionAttributesTest, CurrentCatalogIsTheDatabaseOfTheConnection)
     EXPECT_EQ(toUTF8(database_name), *server_database);
 }
 
+namespace {
+
+// The length that SQLGetConnectAttr reports for a truncated value, or for a NULL ValuePtr.
+// Between an ANSI application and the ANSI driver, the Windows Driver Manager does not pass the length of the driver
+// through in these two cases: for a 7-byte value it reports 14, the length of the value in UTF-16. With a buffer that
+// is large enough, it reports the length of the driver (CurrentCatalogIsTheDatabaseOfTheConnection). The driver
+// calculates the length in the same way for each buffer size, and unixODBC passes it through unchanged, so the exact
+// length is checked there.
+void expectTruncatedLength(SQLINTEGER length, SQLINTEGER full_length)
+{
+#if defined(_win_) && !defined(UNICODE)
+    EXPECT_GE(length, full_length);
+#else
+    EXPECT_EQ(length, full_length);
+#endif
+}
+
+} // namespace
+
 TEST_F(ConnectionAttributesTest, CurrentCatalogTruncated)
 {
     const auto server_database = singleStringQuery("SELECT currentDatabase()");
@@ -101,13 +120,13 @@ TEST_F(ConnectionAttributesTest, CurrentCatalogTruncated)
     ASSERT_EQ(SQLGetConnectAttr(hdbc, SQL_ATTR_CURRENT_CATALOG, small_buffer, sizeof(small_buffer), &length),
         SQL_SUCCESS_WITH_INFO);
     EXPECT_EQ(getSqlState(SQL_HANDLE_DBC, hdbc), "01004");
-    EXPECT_EQ(length, full_length);
+    expectTruncatedLength(length, full_length);
     EXPECT_EQ(std::basic_string<PTChar>(small_buffer, std::size(small_buffer)),
         database.substr(0, 2) + std::basic_string<PTChar>(1, PTChar{}));
 
     length = -1;
     ASSERT_TRUE(SQL_SUCCEEDED(SQLGetConnectAttr(hdbc, SQL_ATTR_CURRENT_CATALOG, nullptr, 0, &length)));
-    EXPECT_EQ(length, full_length);
+    expectTruncatedLength(length, full_length);
 }
 
 /***********************************************************************************************************************
