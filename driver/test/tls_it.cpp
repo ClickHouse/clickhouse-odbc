@@ -16,7 +16,8 @@
 // The case SystemStore also needs ca.crt in the system certificate store: with no CALocation, the
 // bundled curl uses the default store of the bundled OpenSSL (CURL_CA_FALLBACK, OPENSSLDIR=/etc/ssl).
 // No other case depends on the system store: the CALocation cases use the other CA, which is never
-// in the system store, and the other cases name ca.crt in CALocation, which replaces the store.
+// in the system store; the other cases name ca.crt in CALocation, which replaces the store, or do not
+// verify (SSLMode=allow), or expect a refusal for a CA that is never in the store.
 //
 // Each case is a ctest entry of its own, so that each case runs in its own process, and TLS state
 // in the process cannot change the result of another case (as in #595).
@@ -26,6 +27,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdlib>
 #include <optional>
 #include <ostream>
@@ -212,12 +214,12 @@ TEST_P(TLSTest, Query) {
     const auto & test_case = GetParam();
     const auto id = randomHex();
     const auto marker = "tls_it_case_" + id;
-    const auto control_marker = "tls_it_control_" + id;
 
-    for (const auto & control : test_case.controls) {
-        connect(connectionString(control));
+    for (std::size_t i = 0; i < test_case.controls.size(); ++i) {
+        const auto control_marker = "tls_it_control_" + std::to_string(i) + "_" + id;
+        connect(connectionString(test_case.controls[i]));
         ASSERT_EQ(singleStringQuery("SELECT '" + control_marker + "'").value_or("<no rows>"), control_marker)
-            << "A control connection does not work";
+            << "Control connection " << i << " does not work";
         disconnect();
     }
 
@@ -249,8 +251,10 @@ TEST_P(TLSTest, Query) {
     connect(connectionString({.endpoint = Endpoint::TestCA, .ca = CA::TestCA}));
     execute("SYSTEM FLUSH LOGS");
 
-    if (!test_case.controls.empty()) {
-        EXPECT_NE(queriesInLog("tls_it_control_", id), "0") << "The queries of the control connections are not in system.query_log";
+    // Each control reached this server, not another one.
+    for (std::size_t i = 0; i < test_case.controls.size(); ++i) {
+        EXPECT_NE(queriesInLog("tls_it_control_" + std::to_string(i) + "_", id), "0")
+            << "The query of control connection " << i << " is not in system.query_log";
     }
 
     if (!refused_at_connect) {
@@ -307,15 +311,15 @@ INSTANTIATE_TEST_SUITE_P(
         TLSCase{"HostNameMismatch",
             {.endpoint = Endpoint::WrongHost, .ca = CA::TestCA}, false,
             {TLSConnection{.endpoint = Endpoint::WrongHostControl, .ca = CA::TestCA},
-             TLSConnection{.endpoint = Endpoint::WrongHost, .ssl_mode = "allow"}}},
+             TLSConnection{.endpoint = Endpoint::WrongHost, .ssl_mode = "allow", .ca = CA::TestCA}}},
         TLSCase{"HostNameMismatchPrefer",
             {.endpoint = Endpoint::WrongHost, .ssl_mode = "prefer", .ca = CA::TestCA}, false,
             {TLSConnection{.endpoint = Endpoint::WrongHostControl, .ssl_mode = "prefer", .ca = CA::TestCA},
-             TLSConnection{.endpoint = Endpoint::WrongHost, .ssl_mode = "allow"}}},
+             TLSConnection{.endpoint = Endpoint::WrongHost, .ssl_mode = "allow", .ca = CA::TestCA}}},
         TLSCase{"HostNameMismatchRequire",
             {.endpoint = Endpoint::WrongHost, .ssl_mode = "require", .ca = CA::TestCA}, false,
             {TLSConnection{.endpoint = Endpoint::WrongHostControl, .ssl_mode = "require", .ca = CA::TestCA},
-             TLSConnection{.endpoint = Endpoint::WrongHost, .ssl_mode = "allow"}}},
+             TLSConnection{.endpoint = Endpoint::WrongHost, .ssl_mode = "allow", .ca = CA::TestCA}}},
         TLSCase{"HostNameMismatchAllow",
             {.endpoint = Endpoint::WrongHost, .ssl_mode = "allow"}, true},
 

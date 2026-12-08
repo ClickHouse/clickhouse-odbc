@@ -35,9 +35,15 @@ if [[ ! -w "$out" ]]; then
          "stop the server, remove the directory, and run this script again." >&2
     exit 1
 fi
+if [[ $(stat -c %A "$out" 2>/dev/null || stat -f %Sp "$out") != *[xt] ]]; then
+    echo "Warning: other users cannot enter $out, so the server in the container cannot read the files." >&2
+fi
 cd "$out"
 rm -f "${files[@]}"
-rm -rf other-ca-dir
+if [[ -d other-ca-dir ]]; then
+    find other-ca-dir -maxdepth 1 -type l -lname other-ca.crt -exec rm -f {} +
+    rm -f other-ca-dir/other-ca.crt
+fi
 
 # Runs a command, and shows its output only when it fails (openssl writes progress to stderr).
 quiet() {
@@ -77,12 +83,12 @@ new_cert client "/CN=clickhouse-odbc-test-client" ca \
 
 rm ca.key other-ca.key
 
-mkdir other-ca-dir
+mkdir -p other-ca-dir
 cp other-ca.crt other-ca-dir/
 openssl rehash other-ca-dir
 
 chmod 755 other-ca-dir
-chmod 644 ca.crt server.crt server.key ip-only.crt ip-only.key client.crt other-ca.crt \
+chmod 644 other-ca-dir/other-ca.crt ca.crt server.crt server.key ip-only.crt ip-only.key client.crt other-ca.crt \
     other-server.crt other-server.key
 chmod 600 client.key  # read by the tests only
 
