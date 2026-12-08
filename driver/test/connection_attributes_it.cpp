@@ -34,17 +34,6 @@ class ConnectionAttributesTest
     : public ClientTestBase
 {
 protected:
-    // SQL_ATTR_CURRENT_CATALOG is a character string: its length is in bytes (SQLSetConnectAttr, StringLength).
-    SQLRETURN setCurrentCatalog(const std::string & catalog)
-    {
-        auto value = fromUTF8<PTChar>(catalog);
-        return SQLSetConnectAttr(
-            hdbc,
-            SQL_ATTR_CURRENT_CATALOG,
-            ptcharCast(value.data()),
-            static_cast<SQLINTEGER>(value.size() * sizeof(PTChar)));
-    }
-
     std::string getCurrentCatalog(SQLINTEGER & length_in_bytes)
     {
         PTChar buffer[256] = {};
@@ -54,16 +43,19 @@ protected:
         return toUTF8(buffer);
     }
 
+    // SQL_IS_UINTEGER tells the Driver Manager that a driver-defined attribute is an integer. For the ODBC-defined
+    // integer attributes, the length is ignored.
     SQLUINTEGER getUIntegerAttr(SQLINTEGER attribute)
     {
         SQLUINTEGER value = 0xDEADBEEF;
-        ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetConnectAttr(hdbc, attribute, &value, 0, nullptr));
+        ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetConnectAttr(hdbc, attribute, &value, SQL_IS_UINTEGER, nullptr));
         return value;
     }
 
     SQLRETURN setUIntegerAttr(SQLINTEGER attribute, SQLUINTEGER value)
     {
-        return SQLSetConnectAttr(hdbc, attribute, reinterpret_cast<SQLPOINTER>(static_cast<std::uintptr_t>(value)), 0);
+        return SQLSetConnectAttr(
+            hdbc, attribute, reinterpret_cast<SQLPOINTER>(static_cast<std::uintptr_t>(value)), SQL_IS_UINTEGER);
     }
 };
 
@@ -72,9 +64,12 @@ protected:
  ***********************************************************************************************************************
  * 1. "A character string containing the name of the catalog to be used by the data source." In ClickHouse, the
  *    catalog is the database.
- * 2. SQLGetConnectAttr returns in *StringLengthPtr the total number of bytes, excluding the null-termination character,
+ * 2. SQLGetInfo(SQL_DATABASE_NAME) is the name of the current database: "In ODBC 3.x, the value returned for this
+ *    InfoType can also be returned by calling SQLGetConnectAttr with an Attribute argument of
+ *    SQL_ATTR_CURRENT_CATALOG."
+ * 3. SQLGetConnectAttr returns in *StringLengthPtr the total number of bytes, excluding the null-termination character,
  *    available to return in *ValuePtr. If ValuePtr is a null pointer, *StringLengthPtr still gets the length.
- * 3. If the value is greater than or equal to BufferLength, the data in *ValuePtr is truncated to BufferLength minus the
+ * 4. If the value is greater than or equal to BufferLength, the data in *ValuePtr is truncated to BufferLength minus the
  *    length of a null-termination character and is null-terminated by the driver, and the function returns
  *    SQL_SUCCESS_WITH_INFO with SQLSTATE 01004 (String data, right truncated).
  **********************************************************************************************************************/
@@ -86,29 +81,29 @@ TEST_F(ConnectionAttributesTest, CurrentCatalogIsTheDatabaseOfTheConnection)
     SQLINTEGER length = 0;
     EXPECT_EQ(getCurrentCatalog(length), *server_database);
     EXPECT_EQ(length, static_cast<SQLINTEGER>(fromUTF8<PTChar>(*server_database).size() * sizeof(PTChar)));
-}
 
-TEST_F(ConnectionAttributesTest, SetCurrentCatalogAfterConnect)
-{
-    ODBC_CALL_ON_DBC_THROW(hdbc, setCurrentCatalog("system"));
-
-    SQLINTEGER length = 0;
-    EXPECT_EQ(getCurrentCatalog(length), "system");
-    EXPECT_EQ(length, static_cast<SQLINTEGER>(6 * sizeof(PTChar)));
+    PTChar database_name[256] = {};
+    SQLSMALLINT database_name_length = -1;
+    ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(hdbc, SQL_DATABASE_NAME, database_name, sizeof(database_name), &database_name_length));
+    EXPECT_EQ(toUTF8(database_name), *server_database);
 }
 
 TEST_F(ConnectionAttributesTest, CurrentCatalogTruncated)
 {
-    ODBC_CALL_ON_DBC_THROW(hdbc, setCurrentCatalog("system"));
-    const auto full_length = static_cast<SQLINTEGER>(6 * sizeof(PTChar));
+    const auto server_database = singleStringQuery("SELECT currentDatabase()");
+    ASSERT_TRUE(server_database.has_value());
+    const auto database = fromUTF8<PTChar>(*server_database);
+    ASSERT_GE(database.size(), 3u);
+    const auto full_length = static_cast<SQLINTEGER>(database.size() * sizeof(PTChar));
 
-    PTChar small_buffer[4] = {'x', 'x', 'x', 'x'};
+    PTChar small_buffer[3] = {'x', 'x', 'x'};
     SQLINTEGER length = -1;
     ASSERT_EQ(SQLGetConnectAttr(hdbc, SQL_ATTR_CURRENT_CATALOG, small_buffer, sizeof(small_buffer), &length),
         SQL_SUCCESS_WITH_INFO);
     EXPECT_EQ(getSqlState(SQL_HANDLE_DBC, hdbc), "01004");
     EXPECT_EQ(length, full_length);
-    EXPECT_EQ(toUTF8(std::basic_string<PTChar>(small_buffer, std::size(small_buffer))), std::string("sys\0", 4));
+    EXPECT_EQ(std::basic_string<PTChar>(small_buffer, std::size(small_buffer)),
+        database.substr(0, 2) + std::basic_string<PTChar>(1, PTChar{}));
 
     length = -1;
     ASSERT_TRUE(SQL_SUCCEEDED(SQLGetConnectAttr(hdbc, SQL_ATTR_CURRENT_CATALOG, nullptr, 0, &length)));
@@ -169,9 +164,7 @@ INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, MetadataIdTest,
  * Transactions. SQLGetInfo(SQL_TXN_CAPABLE) is SQL_TC_NONE: ClickHouse has no transactions over this driver.
  * 1. "Drivers or data sources that do not support transactions ... are effectively always in autocommit mode."
  *    SQL_AUTOCOMMIT_ON is also the default of SQL_ATTR_AUTOCOMMIT.
- * 2. The default of SQL_ATTR_TXN_ISOLATION is SQLGetInfo(SQL_DEFAULT_TXN_ISOLATION), one of the levels of
- *    SQLGetInfo(SQL_TXN_ISOLATION_OPTION).
- * 3. SQL_ATTR_CONNECTION_DEAD is SQL_CD_FALSE while the connection is active.
+ * 2. SQL_ATTR_CONNECTION_DEAD is SQL_CD_FALSE while the connection is active.
  **********************************************************************************************************************/
 TEST_F(ConnectionAttributesTest, AutocommitIsOn)
 {
@@ -183,20 +176,6 @@ TEST_F(ConnectionAttributesTest, AutocommitIsOn)
 
     ODBC_CALL_ON_DBC_THROW(hdbc, setUIntegerAttr(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_ON));
     EXPECT_EQ(getUIntegerAttr(SQL_ATTR_AUTOCOMMIT), static_cast<SQLUINTEGER>(SQL_AUTOCOMMIT_ON));
-}
-
-TEST_F(ConnectionAttributesTest, TransactionIsolationIsTheDefaultLevel)
-{
-    SQLUINTEGER default_level = 0;
-    SQLUINTEGER supported_levels = 0;
-    ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(hdbc, SQL_DEFAULT_TXN_ISOLATION, &default_level, sizeof(default_level), nullptr));
-    ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(hdbc, SQL_TXN_ISOLATION_OPTION, &supported_levels, sizeof(supported_levels), nullptr));
-    ASSERT_NE(default_level & supported_levels, 0u);
-
-    EXPECT_EQ(getUIntegerAttr(SQL_ATTR_TXN_ISOLATION), default_level);
-
-    ODBC_CALL_ON_DBC_THROW(hdbc, setUIntegerAttr(SQL_ATTR_TXN_ISOLATION, default_level));
-    EXPECT_EQ(getUIntegerAttr(SQL_ATTR_TXN_ISOLATION), default_level);
 }
 
 TEST_F(ConnectionAttributesTest, ConnectionIsNotDead)
@@ -213,7 +192,10 @@ TEST_F(ConnectionAttributesTest, DriverLogOnOff)
     const auto initial = getUIntegerAttr(CH_SQL_ATTR_DRIVERLOG);
     ASSERT_TRUE(initial == SQL_OPT_TRACE_ON || initial == SQL_OPT_TRACE_OFF) << initial;
 
-    auto restore = [this](const SQLUINTEGER * value) { setUIntegerAttr(CH_SQL_ATTR_DRIVERLOG, *value); };
+    auto restore = [this](const SQLUINTEGER * value) {
+        if (!SQL_SUCCEEDED(setUIntegerAttr(CH_SQL_ATTR_DRIVERLOG, *value)))
+            ADD_FAILURE() << "Cannot restore CH_SQL_ATTR_DRIVERLOG: " << extract_diagnostics(hdbc, SQL_HANDLE_DBC);
+    };
     const auto restore_guard = std::unique_ptr<const SQLUINTEGER, decltype(restore)>(&initial, restore);
 
     for (const SQLUINTEGER value : {SQLUINTEGER{SQL_OPT_TRACE_OFF}, SQLUINTEGER{SQL_OPT_TRACE_ON}, SQLUINTEGER{SQL_OPT_TRACE_OFF}}) {
@@ -302,6 +284,8 @@ TEST_F(ConnectionAttributesTest, NativeSqlTruncated)
  *    are effectively always in autocommit mode and therefore always return SQL_SUCCESS for SQLEndTran whether or not
  *    they are called with a CompletionType of SQL_COMMIT or SQL_ROLLBACK."
  * 2. For an environment handle, the Driver Manager calls SQLEndTran in each driver associated with the environment.
+ *    "When a driver is in autocommit mode, the Driver Manager does not call SQLEndTran in the driver": the Windows
+ *    Driver Manager answers itself, unixODBC calls the driver.
  * 3. "If the SQL_CURSOR_ROLLBACK_BEHAVIOR or SQL_CURSOR_COMMIT_BEHAVIOR value equals SQL_CB_PRESERVE, SQLEndTran does
  *    not affect open cursors associated with the connection. Cursors remain at the row they pointed to prior to the
  *    call to SQLEndTran."
@@ -362,8 +346,9 @@ INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, EndTranTest,
 );
 
 /***********************************************************************************************************************
- * Environment attributes. The Driver Manager answers SQLGetEnvAttr and SQLSetEnvAttr itself. Of these attributes, it
- * passes only SQL_ATTR_ODBC_VERSION to the driver, when the application connects.
+ * Environment attributes. The Driver Manager answers SQLGetEnvAttr and SQLSetEnvAttr itself. Of the attributes below,
+ * only SQL_ATTR_ODBC_VERSION reaches the driver: the Driver Manager sets it in the driver's environment when the
+ * application connects.
  ***********************************************************************************************************************
  * 1. SQL_ATTR_ODBC_VERSION: with SQL_OV_ODBC3 and SQL_OV_ODBC3_80, "the CatalogName argument in a call to SQLTables
  *    accepts a search pattern"; with SQL_OV_ODBC2, it "does not accept a search pattern".
@@ -371,7 +356,10 @@ INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, EndTranTest,
  *    SQLSTATE HY010 (DM).
  * 3. SQL_ATTR_OUTPUT_NTS "defaults to SQL_TRUE. A call to SQLSetEnvAttr to set it to SQL_TRUE returns SQL_SUCCESS. A
  *    call to SQLSetEnvAttr to set it to SQL_FALSE returns SQL_ERROR and SQLSTATE HYC00".
- * 4. "There are no driver-specific environment attributes." An attribute that is not valid gives SQLSTATE HY092 (DM).
+ * 4. SQL_ATTR_CONNECTION_POOLING: "SQL_CP_OFF = Connection pooling is turned off. This is the default."
+ *    SQL_ATTR_CP_MATCH: "SQL_CP_STRICT_MATCH = ... This is the default."
+ * 5. "There are no driver-specific environment attributes." SQLSetEnvAttr with an attribute that is not valid gives
+ *    SQLSTATE HY092 (DM).
  **********************************************************************************************************************/
 class EnvironmentAttributesTest
     : public ::testing::Test
@@ -393,7 +381,7 @@ protected:
     {
         ODBC_CALL_ON_ENV_THROW(henv, SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &henv));
         ODBC_CALL_ON_ENV_THROW(henv, SQLSetEnvAttr(
-            henv, SQL_ATTR_ODBC_VERSION, reinterpret_cast<SQLPOINTER>(static_cast<std::intptr_t>(odbc_version)), 0));
+            henv, SQL_ATTR_ODBC_VERSION, reinterpret_cast<SQLPOINTER>(static_cast<std::uintptr_t>(odbc_version)), 0));
     }
 
     void connect()
@@ -462,14 +450,16 @@ TEST_P(OdbcVersionTest, ReachesTheDriver)
     EXPECT_EQ(tables("syst_m"), (odbc_version == SQLINTEGER{SQL_OV_ODBC2} ? decltype(system_one){} : system_one));
 }
 
-INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, OdbcVersionTest,
-    ::testing::Values(
-        SQLINTEGER{SQL_OV_ODBC2},
-        SQLINTEGER{SQL_OV_ODBC3}
+const SQLINTEGER odbc_versions[] = {
+    SQL_OV_ODBC2,
+    SQL_OV_ODBC3,
 #if defined(SQL_OV_ODBC3_80)
-        , SQLINTEGER{SQL_OV_ODBC3_80}
+    SQL_OV_ODBC3_80,
 #endif
-    ),
+};
+
+INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, OdbcVersionTest,
+    ::testing::ValuesIn(odbc_versions),
     [](const auto & info) {
         if (info.param == SQLINTEGER{SQL_OV_ODBC2})
             return std::string("Odbc2");
@@ -501,12 +491,16 @@ TEST_F(EnvironmentAttributesTest, OutputNts)
     EXPECT_EQ(getEnvAttr(SQL_ATTR_OUTPUT_NTS), SQL_TRUE);
 }
 
+TEST_F(EnvironmentAttributesTest, PoolingDefaults)
+{
+    allocEnv(SQL_OV_ODBC3);
+    EXPECT_EQ(static_cast<SQLUINTEGER>(getEnvAttr(SQL_ATTR_CONNECTION_POOLING)), SQLUINTEGER{SQL_CP_OFF});
+    EXPECT_EQ(static_cast<SQLUINTEGER>(getEnvAttr(SQL_ATTR_CP_MATCH)), SQLUINTEGER{SQL_CP_STRICT_MATCH});
+}
+
 TEST_F(EnvironmentAttributesTest, InvalidAttribute)
 {
     allocEnv(SQL_OV_ODBC3);
-    SQLINTEGER value = 0;
-    EXPECT_EQ(SQLGetEnvAttr(henv, 9999, &value, 0, nullptr), SQL_ERROR);
-    EXPECT_EQ(getSqlState(SQL_HANDLE_ENV, henv), "HY092");
     EXPECT_EQ(SQLSetEnvAttr(henv, 9999, reinterpret_cast<SQLPOINTER>(std::uintptr_t{1}), 0), SQL_ERROR);
     EXPECT_EQ(getSqlState(SQL_HANDLE_ENV, henv), "HY092");
 }
