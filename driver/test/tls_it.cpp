@@ -21,8 +21,9 @@
 // system store; the other cases name ca.crt in CALocation, which replaces the store, or do not verify
 // (SSLMode=allow), or expect a refusal for a CA that is never in the store.
 //
-// Windows: the tests connect by the driver names that .github/workflows/Windows.yml registers. curl
-// uses Schannel, and the driver ignores CALocation and CertificateFile (README): the system store
+// Windows: the tests connect by the driver names that .github/workflows/Windows.yml registers, and
+// check that the Driver Manager loaded the driver of this build. curl uses Schannel, and the driver
+// ignores CALocation and CertificateFile (README): the system store
 // decides which CAs are trusted, and PrivateKeyFile names a certificate in the CurrentUser\MY store.
 // So each case that verifies the certificate needs ca.crt in the system store (Root), and the client
 // certificate cases need client.pfx in CH_ODBC_TLS_TEST_CERTS and its certificate with the key in
@@ -40,6 +41,7 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <filesystem>
 #include <optional>
 #include <ostream>
 #include <random>
@@ -47,7 +49,7 @@
 #include <string>
 #include <vector>
 
-#if !defined(_WIN32) && !defined(CH_ODBC_TLS_TEST_DRIVER)
+#ifndef CH_ODBC_TLS_TEST_DRIVER
 #    error "CH_ODBC_TLS_TEST_DRIVER must be the path of the driver library"
 #endif
 
@@ -100,6 +102,9 @@ enum class ClientCertificate {
     Default,
     StoreReference, // Windows: PrivateKeyFile=CurrentUser\MY\<SHA-1 thumbprint>
     PKCS12File,     // Windows: PrivateKeyFile=client.pfx, which is not supported
+    // Windows: PrivateKeyFile is the common name, and CertificateFile names another certificate,
+    // which the driver ignores.
+    NameAndOtherCertificateFile,
 };
 
 struct TLSConnection {
@@ -163,7 +168,13 @@ HostAndPort endpointAddress(Endpoint endpoint) {
 }
 
 std::string certificate(const std::string & file) {
+#if defined(_WIN32)
+    // A backslash, so that PrivateKeyFile=<path of client.pfx> is a path for the driver, never a common
+    // name, also when CH_ODBC_TLS_TEST_CERTS has no backslash.
+    return requiredEnv("CH_ODBC_TLS_TEST_CERTS") + "\\" + file;
+#else
     return requiredEnv("CH_ODBC_TLS_TEST_CERTS") + "/" + file;
+#endif
 }
 
 std::string driverAttribute() {
@@ -220,6 +231,10 @@ std::string connectionString(const TLSConnection & connection) {
         case ClientCertificate::PKCS12File:
             result += attribute("PrivateKeyFile", certificate("client.pfx"));
             break;
+        case ClientCertificate::NameAndOtherCertificateFile:
+            result += attribute("PrivateKeyFile", "clickhouse-odbc-test-client");
+            result += attribute("CertificateFile", certificate("other-server.crt"));
+            break;
     }
 
     if (connection.verify_early)
@@ -228,16 +243,17 @@ std::string connectionString(const TLSConnection & connection) {
     return result;
 }
 
-// A case at the endpoint of the other CA, which the client does not trust. The controls differ from
-// the case only in what the client trusts.
+// A case at the endpoint of the other CA, which the client does not trust. The controls show that
+// only the CA of the certificate makes the connection fail.
 TLSCase untrustedCA(const std::string & name, const TLSConnection & connection) {
     std::vector<TLSConnection> controls;
 #if defined(_WIN32)
-    // The system store decides, and CALocation is ignored (README). So one control connects to the
-    // endpoint of the test CA, which is in the store, and one does not verify the certificate of the
-    // same endpoint.
+    // The system store decides, and CALocation is ignored (README). So one control connects with the
+    // same attributes to an endpoint with a certificate of the test CA, which is in the store, and one
+    // does not verify the certificate of the same endpoint. With Server and Port, the trusted endpoint
+    // is the one for 127.0.0.1: its port is not 443 or 8443, so that SSLMode still selects https.
     auto trusted_endpoint = connection;
-    trusted_endpoint.endpoint = Endpoint::TestCA;
+    trusted_endpoint.endpoint = (connection.server_and_port ? Endpoint::WrongHostControl : Endpoint::TestCA);
     auto no_verification = connection;
     no_verification.ssl_mode = "allow";
     controls = {trusted_endpoint, no_verification};
@@ -275,6 +291,23 @@ protected:
         ODBC_CALL_ON_STMT_THROW(hstmt, SQLExecDirect(hstmt, ptcharCast(encoded.data()), SQL_NTS));
         ODBC_CALL_ON_STMT_THROW(hstmt, SQLFreeStmt(hstmt, SQL_CLOSE));
     }
+
+#if defined(_WIN32)
+    // A registered driver name can name another build of the driver (an installed driver, another
+    // build type). The Driver Manager must have loaded the driver of this build.
+    void expectDriverOfThisBuild() {
+        const std::filesystem::path expected(CH_ODBC_TLS_TEST_DRIVER);
+        const HMODULE module = GetModuleHandleW(expected.filename().c_str());
+        ASSERT_NE(module, nullptr) << expected.filename() << " is not loaded";
+        std::wstring loaded(32768, L'\0');
+        const auto size = GetModuleFileNameW(module, loaded.data(), static_cast<DWORD>(loaded.size()));
+        ASSERT_GT(size, 0u) << "GetModuleFileNameW() failed";
+        loaded.resize(size);
+        std::error_code ec;
+        EXPECT_TRUE(std::filesystem::equivalent(loaded, expected, ec))
+            << "The Driver Manager loaded " << std::filesystem::path(loaded) << ", not " << expected;
+    }
+#endif
 
     // The number of queries in system.query_log that contain `<prefix><id>`. The query itself does
     // not contain that text, so it does not find itself.
@@ -325,6 +358,9 @@ TEST_P(TLSTest, Query) {
     // Which queries reached the server, from system.query_log, through the test CA endpoint.
     disconnect();
     connect(connectionString({.endpoint = Endpoint::TestCA, .ca = CA::TestCA}));
+#if defined(_WIN32)
+    expectDriverOfThisBuild();
+#endif
     execute("SYSTEM FLUSH LOGS");
 
     // Each control reached this server, not another one.
@@ -410,8 +446,11 @@ std::vector<TLSCase> tlsCases() {
 
         // The other forms of PrivateKeyFile (README): a reference to the certificate in the store, and a
         // PKCS#12 file, which is not supported. The control names the certificate by its common name.
+        // CertificateFile is ignored: the client presents the certificate of the store, not the file.
         TLSCase{"ClientCertificateStoreReference",
             {.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::StoreReference}, true},
+        TLSCase{"CertificateFileIgnored",
+            {.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::NameAndOtherCertificateFile}, true},
         TLSCase{"ClientCertificatePKCS12File",
             {.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::PKCS12File}, false,
             {TLSConnection{.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::Default}},

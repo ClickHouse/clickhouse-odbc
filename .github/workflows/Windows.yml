@@ -285,35 +285,6 @@ jobs:
       run: |
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
-    - name: Test - Run C++ TLS integration tests
-      if: ${{ matrix.architecture == 'x64' }}
-      working-directory: ${{ github.workspace }}/build
-      env:
-        CH_ODBC_TLS_TEST_URL_TEST_CA: https://localhost:8443
-        CH_ODBC_TLS_TEST_URL_OTHER_CA: https://localhost:8444
-        CH_ODBC_TLS_TEST_URL_WRONG_HOST: https://localhost:8445
-        CH_ODBC_TLS_TEST_URL_CLIENT_CERTIFICATE: https://localhost:8446
-        CH_ODBC_TLS_TEST_CERTS: ${{ github.workspace }}\source\test\tls\certs
-      run: |
-        # The driver ignores CALocation and CertificateFile on Windows: the cases that verify a certificate
-        # need the test CA in the system store, and the client certificate cases need the client
-        # certificate in CurrentUser\MY. Both are removed again after the tests.
-        $ca = Import-Certificate -FilePath "$env:CH_ODBC_TLS_TEST_CERTS\ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
-        $password = ConvertTo-SecureString -String "clickhouse-odbc-test" -AsPlainText -Force
-        $client = Import-PfxCertificate -FilePath "$env:CH_ODBC_TLS_TEST_CERTS\client.pfx" `
-          -CertStoreLocation Cert:\CurrentUser\My -Password $password
-        $env:CH_ODBC_TLS_TEST_CLIENT_CERTIFICATE_THUMBPRINT = $client.Thumbprint
-        $status = 1
-        try {
-          ctest --output-on-failure --no-tests=error --build-config ${{ matrix.build_type }} -L tls
-          $status = $LASTEXITCODE
-        }
-        finally {
-          Remove-Item -Path "Cert:\LocalMachine\Root\$($ca.Thumbprint)"
-          Remove-Item -Path "Cert:\CurrentUser\My\$($client.Thumbprint)" -DeleteKey
-        }
-        exit $status
-
     - name: Test - Run C++ integration test in the Cloud
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && matrix.architecture == 'x64' }}
       working-directory: ${{ github.workspace }}/build
@@ -348,6 +319,41 @@ jobs:
         DSN: "ClickHouse DSN Unicode"
       run: |
         python -m pytest --log-level=DEBUG -v
+
+    - name: Test - Run C++ TLS integration tests
+      if: ${{ matrix.architecture == 'x64' }}
+      working-directory: ${{ github.workspace }}/build
+      env:
+        CH_ODBC_TLS_TEST_URL_TEST_CA: https://localhost:8443
+        CH_ODBC_TLS_TEST_URL_OTHER_CA: https://localhost:8444
+        CH_ODBC_TLS_TEST_URL_WRONG_HOST: https://localhost:8445
+        CH_ODBC_TLS_TEST_URL_CLIENT_CERTIFICATE: https://localhost:8446
+        CH_ODBC_TLS_TEST_CERTS: ${{ github.workspace }}\source\test\tls\certs
+      run: |
+        # The driver ignores CALocation and CertificateFile on Windows: the cases that verify a certificate
+        # need the test CA in the system store, and the client certificate cases need the client
+        # certificate in CurrentUser\MY. Both are removed again after the tests, also when a step fails.
+        $ca = $null
+        $client = $null
+        $status = 1
+        try {
+          $ca = Import-Certificate -FilePath "$env:CH_ODBC_TLS_TEST_CERTS\ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
+          $password = ConvertTo-SecureString -String "clickhouse-odbc-test" -AsPlainText -Force
+          $client = Import-PfxCertificate -FilePath "$env:CH_ODBC_TLS_TEST_CERTS\client.pfx" `
+            -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          $env:CH_ODBC_TLS_TEST_CLIENT_CERTIFICATE_THUMBPRINT = $client.Thumbprint
+          ctest --output-on-failure --no-tests=error --build-config ${{ matrix.build_type }} -L tls
+          $status = $LASTEXITCODE
+        }
+        finally {
+          if ($client) {
+            Remove-Item -Path "Cert:\CurrentUser\My\$($client.Thumbprint)" -DeleteKey -ErrorAction Continue
+          }
+          if ($ca) {
+            Remove-Item -Path "Cert:\LocalMachine\Root\$($ca.Thumbprint)" -ErrorAction Continue
+          }
+        }
+        exit $status
 
     - name: Drop Test Database
       if: always() && env.CLOUD_TESTS_ENABLED == 'true' && env.TEST_DATABASE != ''
