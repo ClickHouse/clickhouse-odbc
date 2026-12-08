@@ -5,6 +5,7 @@
 #include "driver/config/config.h"
 
 #include "driver/http_client.h"
+#include "driver/oauth.h"
 
 #include <Poco/URI.h>
 
@@ -47,10 +48,19 @@ public: // Configuration fields.
     bool enable_http_compression = true;
     bool sql_compatibility_settings = false;
     std::string access_token;
+    std::string oauth_access_token;
+    std::string oauth_refresh_token;
+    std::string oauth_client_id;
+    std::string oauth_client_secret;
+    std::string oauth_token_url;
+    std::string oauth_token_exchange_url;
 
 public:
     std::shared_ptr<HttpSession> session;
     int redirect_limit = 10;
+
+    // Set if OAuthAccessToken or OAuthRefreshToken is configured.
+    std::unique_ptr<OAuth::TokenProvider> oauth;
 
 public:
     explicit Connection(Environment & environment);
@@ -64,6 +74,10 @@ public:
 
     // Return a Base64 encoded string of "user:password".
     std::string buildCredentialsString() const;
+
+    // Return the Authorization header for a request to the server. With OAuth, this can send
+    // requests to the identity provider and to the token exchange endpoint first.
+    std::string buildAuthorizationHeader();
 
     // Return a crafted User-Agent string.
     std::string buildUserAgentString() const;

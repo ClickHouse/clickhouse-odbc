@@ -2,7 +2,10 @@
 
 #include <asio.hpp>
 #include <atomic>
+#include <deque>
 #include <mutex>
+#include <string>
+#include <vector>
 
 namespace ip = asio::ip;
 using tcp = ip::tcp;
@@ -37,6 +40,13 @@ public:
         data = std::move(data_);
     }
 
+    // Queues a response for the next request that has none queued before it. A request without a
+    // queued response gets the one of setResponse().
+    void pushResponse(std::vector<char> data_) {
+        std::lock_guard lock(response_mutex);
+        queued_responses.push_back(std::move(data_));
+    }
+
     void setKeepAlive(KeepAlive keep_alive_) {
         std::lock_guard lock(response_mutex);
         keep_alive = keep_alive_;
@@ -51,6 +61,17 @@ public:
     std::string lastRequestHeaders() const {
         std::lock_guard lock(response_mutex);
         return last_request_headers;
+    }
+
+    struct Request {
+        std::string headers; // as lastRequestHeaders()
+        std::string body;    // empty for a chunked body
+    };
+
+    // All the requests received so far.
+    std::vector<Request> requests() const {
+        std::lock_guard lock(response_mutex);
+        return received_requests;
     }
 
     ip::port_type port() const {
@@ -70,7 +91,9 @@ private:
 
     KeepAlive keep_alive{KeepAlive::Close};
     std::vector<char> data{};
+    std::deque<std::vector<char>> queued_responses{};
     std::string last_request_headers{};
+    std::vector<Request> received_requests{};
     mutable std::mutex response_mutex;
     std::atomic<size_t> connection_count{0};
     std::thread thread{};

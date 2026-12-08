@@ -14,7 +14,10 @@ static std::string loggableValue(const std::string & key, const std::string & va
     if (
         Poco::UTF8::icompare(key, INI_PWD) == 0 ||
         Poco::UTF8::icompare(key, INI_PASSWORD) == 0 ||
-        Poco::UTF8::icompare(key, INI_ACCESS_TOKEN) == 0
+        Poco::UTF8::icompare(key, INI_ACCESS_TOKEN) == 0 ||
+        Poco::UTF8::icompare(key, INI_OAUTH_ACCESS_TOKEN) == 0 ||
+        Poco::UTF8::icompare(key, INI_OAUTH_REFRESH_TOKEN) == 0 ||
+        Poco::UTF8::icompare(key, INI_OAUTH_CLIENT_SECRET) == 0
     ) {
         return (value.empty() ? "" : "******");
     }
@@ -187,14 +190,31 @@ void Connection::connect(const std::string & connection_string) {
     settings.private_key_file = privateKeyFile;
     session = std::make_shared<HttpSession>(std::move(settings));
 
-    if (verify_connection_early) {
-        try {
+    try {
+        if (!oauth_access_token.empty() || !oauth_refresh_token.empty()) {
+            OAuth::Settings oauth_settings;
+            oauth_settings.host = server;
+            oauth_settings.access_token = oauth_access_token;
+            oauth_settings.refresh_token = oauth_refresh_token;
+            oauth_settings.client_id = oauth_client_id;
+            oauth_settings.client_secret = oauth_client_secret;
+            oauth_settings.token_url = oauth_token_url;
+            oauth_settings.token_exchange_url = oauth_token_exchange_url;
+            // The tokens are sent to other hosts than the server, so `SSLMode=allow` and the client
+            // certificate are not used for them.
+            oauth_settings.http.connection_timeout = connection_timeout;
+            oauth_settings.http.timeout = timeout;
+            oauth_settings.http.ca_location = caLocation;
+            oauth = std::make_unique<OAuth::TokenProvider>(std::move(oauth_settings));
+        }
+
+        if (verify_connection_early)
             verifyConnection();
-        }
-        catch (...) {
-            session.reset();
-            throw;
-        }
+    }
+    catch (...) {
+        oauth.reset();
+        session.reset();
+        throw;
     }
 }
 
@@ -217,6 +237,13 @@ void Connection::resetConfiguration() {
     database.clear();
     stringmaxlength = 0;
     access_token.clear();
+    oauth_access_token.clear();
+    oauth_refresh_token.clear();
+    oauth_client_id.clear();
+    oauth_client_secret.clear();
+    oauth_token_url.clear();
+    oauth_token_exchange_url.clear();
+    oauth.reset();
 }
 
 void Connection::setConfiguration(const key_value_map_t & cs_fields, const key_value_map_t & dsn_fields) {
@@ -439,6 +466,48 @@ void Connection::setConfiguration(const key_value_map_t & cs_fields, const key_v
                 access_token = value;
             }
         }
+        else if (Poco::UTF8::icompare(key, INI_OAUTH_ACCESS_TOKEN) == 0) {
+            recognized_key = true;
+            valid_value = true;
+            if (valid_value) {
+                oauth_access_token = value;
+            }
+        }
+        else if (Poco::UTF8::icompare(key, INI_OAUTH_REFRESH_TOKEN) == 0) {
+            recognized_key = true;
+            valid_value = true;
+            if (valid_value) {
+                oauth_refresh_token = value;
+            }
+        }
+        else if (Poco::UTF8::icompare(key, INI_OAUTH_CLIENT_ID) == 0) {
+            recognized_key = true;
+            valid_value = true;
+            if (valid_value) {
+                oauth_client_id = value;
+            }
+        }
+        else if (Poco::UTF8::icompare(key, INI_OAUTH_CLIENT_SECRET) == 0) {
+            recognized_key = true;
+            valid_value = true;
+            if (valid_value) {
+                oauth_client_secret = value;
+            }
+        }
+        else if (Poco::UTF8::icompare(key, INI_OAUTH_TOKEN_URL) == 0) {
+            recognized_key = true;
+            valid_value = (value.empty() || OAuth::isAllowedEndpointUrl(value));
+            if (valid_value) {
+                oauth_token_url = value;
+            }
+        }
+        else if (Poco::UTF8::icompare(key, INI_OAUTH_TOKEN_EXCHANGE_URL) == 0) {
+            recognized_key = true;
+            valid_value = (value.empty() || OAuth::isAllowedEndpointUrl(value));
+            if (valid_value) {
+                oauth_token_exchange_url = value;
+            }
+        }
 
         return std::make_tuple(recognized_key, valid_value);
     };
@@ -574,6 +643,13 @@ void Connection::setConfiguration(const key_value_map_t & cs_fields, const key_v
 
     if (!access_token.empty() && !password.empty())
         LOG("Both AccessToken and Password are configured, AccessToken will be used and Password ignored");
+
+    const bool oauth_configured = (!oauth_access_token.empty() || !oauth_refresh_token.empty());
+    if (oauth_configured && !access_token.empty())
+        throw std::runtime_error("AccessToken cannot be used together with OAuthAccessToken or OAuthRefreshToken");
+
+    if (oauth_configured && !password.empty())
+        LOG("Both OAuth and Password are configured, OAuth will be used and Password ignored");
 }
 
 void Connection::verifyConnection() {
@@ -599,6 +675,14 @@ std::string Connection::buildCredentialsString() const {
     base64_encoder << username << ":" << password;
     base64_encoder.close(); // close to flush before reading the value
     return user_password_base64.str();
+}
+
+std::string Connection::buildAuthorizationHeader() {
+    if (oauth)
+        return "Authorization: Bearer " + oauth->getJWT();
+    if (!access_token.empty())
+        return "Authorization: Bearer " + access_token;
+    return "Authorization: Basic " + buildCredentialsString();
 }
 
 std::string Connection::buildUserAgentString() const {

@@ -201,9 +201,7 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
     request.url = uri.toString();
     request.body = std::make_shared<const std::string>(prepared_query);
     request.headers = {
-        connection.access_token.empty()
-            ? "Authorization: Basic " + connection.buildCredentialsString()
-            : "Authorization: Bearer " + connection.access_token,
+        connection.buildAuthorizationHeader(), // must be the first header, see below
         "User-Agent: " + connection.buildUserAgentString(),
         std::string("Accept-Encoding: ") + (connection.enable_http_compression ? "zstd" : "none"),
     };
@@ -214,31 +212,53 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
     // executing the query already, and sending it again could execute it twice. curl itself
     // re-sends a request only if a reused keep-alive connection turned out to be closed before
     // any part of the response arrived.
-    int redirect_count = 0;
-    for (; redirect_count < connection.redirect_limit; ++redirect_count) {
-        response.reset();
-        response = std::make_unique<HttpResponse>(connection.session, request);
-        const auto status = response->getStatus();
-        LOG("HTTP response: status=" << status
-            << " transfer_encoding=" << response->getHeader("Transfer-Encoding")
-            << " content_length=" << response->getHeader("Content-Length")
-            << " content_encoding=" << response->getHeader("Content-Encoding"));
-        if (status != 307 && status != 308)
-            break;
+    // Sends `request` and follows the redirects.
+    auto send_request = [&] {
+        int redirect_count = 0;
+        for (; redirect_count < connection.redirect_limit; ++redirect_count) {
+            response.reset();
+            response = std::make_unique<HttpResponse>(connection.session, request);
+            const auto status = response->getStatus();
+            LOG("HTTP response: status=" << status
+                << " transfer_encoding=" << response->getHeader("Transfer-Encoding")
+                << " content_length=" << response->getHeader("Content-Length")
+                << " content_encoding=" << response->getHeader("Content-Encoding"));
+            if (status != 307 && status != 308)
+                break;
 
-        const auto redirect_url = response->getRedirectUrl();
-        if (redirect_url.empty())
-            throw std::runtime_error("HTTP status code: " + std::to_string(status) + ", but no Location header in the response");
+            const auto redirect_url = response->getRedirectUrl();
+            if (redirect_url.empty())
+                throw std::runtime_error("HTTP status code: " + std::to_string(status) + ", but no Location header in the response");
 
-        Poco::URI location(redirect_url);
-        location.setUserInfo("");
-        LOG("Redirected to " << location.toString() << ", redirect index=" << redirect_count + 1 << "/" << connection.redirect_limit);
+            Poco::URI location(redirect_url);
+            location.setUserInfo("");
+            LOG("Redirected to " << location.toString() << ", redirect index=" << redirect_count + 1 << "/" << connection.redirect_limit);
 
-        // Never follow a redirect to another scheme: e.g. https -> http would send the credentials in clear text.
-        if (Poco::UTF8::icompare(location.getScheme(), scheme) != 0)
-            throw std::runtime_error("Redirect to a different scheme is not allowed: " + location.toString());
+            // Never follow a redirect to another scheme: e.g. https -> http would send the credentials in clear text.
+            if (Poco::UTF8::icompare(location.getScheme(), scheme) != 0)
+                throw std::runtime_error("Redirect to a different scheme is not allowed: " + location.toString());
 
-        request.url = location.toString();
+            request.url = location.toString();
+        }
+    };
+
+    const auto request_url = request.url;
+    send_request();
+
+    // With OAuth, the server can reject the ClickHouse JWT before the driver expects it to expire
+    // (e.g. if the clocks differ). The server authenticates a request before it starts the query,
+    // so the driver can get a new JWT and send the request again, once, without running the query
+    // twice.
+    if (
+        connection.oauth &&
+        response->getStatus() != 200 &&
+        ClickHouseException::isAuthenticationFailure(response->getHeader(exception_code_header_name))
+    ) {
+        LOG("The server rejected the ClickHouse JWT, sending the request again with a new one. Received error: " << response->readAll(1 << 20));
+        connection.oauth->invalidateJWT();
+        request.url = request_url;
+        request.headers.front() = connection.buildAuthorizationHeader();
+        send_request();
     }
 
     query_id = response->getHeader("X-ClickHouse-Query-Id");

@@ -58,3 +58,62 @@ TEST_F(ConnectionConfigurationTest, AccessTokenIsResetOnReconnect) {
     reconnect("Driver=x");
     EXPECT_TRUE(connection.access_token.empty());
 }
+
+TEST_F(ConnectionConfigurationTest, OAuthIsNotConfiguredByDefault) {
+    connection.connect("Driver=x");
+    EXPECT_TRUE(connection.oauth_access_token.empty());
+    EXPECT_TRUE(connection.oauth_refresh_token.empty());
+    EXPECT_EQ(connection.oauth, nullptr);
+    EXPECT_EQ(connection.buildAuthorizationHeader(), "Authorization: Basic ZGVmYXVsdDo=");
+}
+
+TEST_F(ConnectionConfigurationTest, OAuthSettingsAreSaved) {
+    connection.connect(
+        "Driver=x;Url=https://abc.us-east-1.aws.clickhouse.cloud:8443;"
+        "OAuthAccessToken=access;oauthrefreshtoken=refresh;OAuthClientId=client;OAuthClientSecret=secret;"
+        "OAuthTokenUrl=https://idp.example.com/oauth/token;"
+        "OAuthTokenExchangeUrl=https://api.example.com/.api/auth/tokenExchange"
+    );
+    EXPECT_EQ(connection.oauth_access_token, "access");
+    EXPECT_EQ(connection.oauth_refresh_token, "refresh");
+    EXPECT_EQ(connection.oauth_client_id, "client");
+    EXPECT_EQ(connection.oauth_client_secret, "secret");
+    EXPECT_EQ(connection.oauth_token_url, "https://idp.example.com/oauth/token");
+    EXPECT_EQ(connection.oauth_token_exchange_url, "https://api.example.com/.api/auth/tokenExchange");
+    EXPECT_NE(connection.oauth, nullptr);
+
+    reconnect("Driver=x");
+    EXPECT_TRUE(connection.oauth_access_token.empty());
+    EXPECT_TRUE(connection.oauth_refresh_token.empty());
+    EXPECT_TRUE(connection.oauth_client_secret.empty());
+    EXPECT_EQ(connection.oauth, nullptr);
+}
+
+TEST_F(ConnectionConfigurationTest, OAuthUsesTheEndpointsOfClickHouseCloud) {
+    connection.connect("Driver=x;Url=https://abc.us-east-1.aws.clickhouse.cloud:8443;OAuthAccessToken=access");
+    EXPECT_NE(connection.oauth, nullptr);
+    reconnect("Driver=x;Url=https://abc.us-east-1.aws.clickhouse.cloud:8443;OAuthRefreshToken=refresh");
+    EXPECT_NE(connection.oauth, nullptr);
+}
+
+TEST_F(ConnectionConfigurationTest, OAuthNeedsTheTokenExchangeUrlForOtherHosts) {
+    EXPECT_THROW(connection.connect("Driver=x;Url=https://clickhouse.example.com:8443;OAuthAccessToken=access"), std::runtime_error);
+    EXPECT_EQ(connection.session, nullptr);
+    EXPECT_EQ(connection.oauth, nullptr);
+
+    connection.connect("Driver=x;Url=https://clickhouse.example.com:8443;OAuthAccessToken=access;OAuthTokenExchangeUrl=https://api.example.com/x");
+    EXPECT_NE(connection.oauth, nullptr);
+}
+
+TEST_F(ConnectionConfigurationTest, OAuthCannotBeUsedWithAccessToken) {
+    EXPECT_THROW(connection.connect("Driver=x;Url=https://abc.us-east-1.aws.clickhouse.cloud;AccessToken=jwt;OAuthAccessToken=access"), std::runtime_error);
+    EXPECT_THROW(connection.connect("Driver=x;Url=https://abc.us-east-1.aws.clickhouse.cloud;AccessToken=jwt;OAuthRefreshToken=refresh"), std::runtime_error);
+    EXPECT_EQ(connection.session, nullptr);
+}
+
+TEST_F(ConnectionConfigurationTest, OAuthEndpointsMustUseHttps) {
+    EXPECT_THROW(connection.connect("Driver=x;Url=https://abc.us-east-1.aws.clickhouse.cloud;OAuthAccessToken=a;OAuthTokenExchangeUrl=http://api.example.com/x"), std::runtime_error);
+    EXPECT_THROW(connection.connect("Driver=x;Url=https://abc.us-east-1.aws.clickhouse.cloud;OAuthRefreshToken=r;OAuthClientId=c;OAuthTokenUrl=http://idp.example.com/token"), std::runtime_error);
+    connection.connect("Driver=x;Url=http://localhost:8123;OAuthAccessToken=a;OAuthTokenExchangeUrl=http://127.0.0.1:8080/x");
+    EXPECT_NE(connection.oauth, nullptr);
+}

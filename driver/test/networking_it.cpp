@@ -820,3 +820,362 @@ TEST_F(NetworkingTest, RedirectSchemeChangeRejected)
     EXPECT_THROW_MESSAGE(fetch_sum(stmt), std::runtime_error,
         ("1:[HY000][1]Redirect to a different scheme is not allowed: " + target).c_str());
 }
+
+namespace {
+
+std::string base64Url(const std::string & data)
+{
+    static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    std::uint32_t buffer = 0;
+    int bits = 0;
+    for (const unsigned char ch : data) {
+        buffer = (buffer << 8) | ch;
+        bits += 8;
+        while (bits >= 6) {
+            bits -= 6;
+            out += alphabet[(buffer >> bits) & 0x3F];
+        }
+    }
+    if (bits > 0)
+        out += alphabet[(buffer << (6 - bits)) & 0x3F];
+    return out;
+}
+
+std::int64_t secondsSinceEpoch()
+{
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
+
+// An unsigned JWT that expires `expires_in` seconds from now. `id` tells the tokens apart.
+std::string makeJwt(const std::string & id, std::int64_t expires_in)
+{
+    return base64Url(R"({"alg":"RS256","typ":"JWT"})") + "."
+        + base64Url(R"({"sub":")" + id + R"(","exp":)" + std::to_string(secondsSinceEpoch() + expires_in) + "}")
+        + ".c2lnbmF0dXJl";
+}
+
+std::vector<char> makeJsonResponse(std::string_view status_line, std::string_view json)
+{
+    std::string res = std::string(status_line) + "\r\n"
+        "Connection: close\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: " + std::to_string(json.size()) + "\r\n"
+        "\r\n" + std::string(json);
+    return std::vector<char>(res.begin(), res.end());
+}
+
+std::vector<char> makeTokenExchangeResponse(const std::string & jwt)
+{
+    return makeJsonResponse("HTTP/1.1 200 OK", R"({"token":")" + jwt + R"("})");
+}
+
+std::vector<char> makeTokenResponse(const std::string & access_token, const std::string & extra_members = "")
+{
+    return makeJsonResponse("HTTP/1.1 200 OK",
+        R"({"access_token":")" + access_token + R"(","token_type":"Bearer")" + extra_members + "}");
+}
+
+std::vector<char> makeExpiredJwtResponse()
+{
+    return makeErrorResponse(
+        "HTTP/1.1 403 Forbidden", "516",
+        "Code: 516. DB::Exception: JWT::https://idp.example.com/::aud::sub: "
+        "Authentication failed: password is incorrect, or there is no user with such name. (AUTHENTICATION_FAILED)\n");
+}
+
+bool hasHeader(const TcpServer::Request & request, const std::string & header)
+{
+    return request.headers.find("\r\n" + header + "\r\n") != std::string::npos;
+}
+
+} // anonymous namespace
+
+/**
+ * OAuth: the driver exchanges the OAuth access token for a ClickHouse JWT at the token exchange
+ * endpoint, and gets new access tokens from the token endpoint of the identity provider. The
+ * test servers `token_exchange` and `identity_provider` play these endpoints, `server` plays ClickHouse.
+ */
+class NetworkingOAuthTest : public NetworkingTest
+{
+protected:
+    void SetUp() override {
+        NetworkingTest::SetUp();
+        data.generate(16).chunk(1024).append_last_chunk();
+        setResponse(KeepAlive::KeepAlive, data.make_response());
+    }
+
+    // Reconnects with OAuth and the given tokens (e.g. "OAuthAccessToken=a;").
+    void connectWithOAuth(const std::string & tokens) {
+        reconnect(tokens
+            + "OAuthTokenExchangeUrl=http://127.0.0.1:" + std::to_string(token_exchange.port()) + "/.api/auth/tokenExchange;"
+            + "OAuthTokenUrl=http://127.0.0.1:" + std::to_string(identity_provider.port()) + "/oauth/token;"
+            + "OAuthClientId=test-client;");
+    }
+
+    ClickHouseResponseGenerator data{};
+    TcpServer token_exchange{0};
+    TcpServer identity_provider{0};
+};
+
+TEST_F(NetworkingOAuthTest, AccessTokenIsExchangedForAJwt)
+{
+    const auto jwt = makeJwt("jwt-1", 3600);
+    token_exchange.pushResponse(makeTokenExchangeResponse(jwt));
+    connectWithOAuth("OAuthAccessToken=access-1;PWD=secret;");
+
+    for (int i = 0; i < 3; ++i) {
+        ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+        EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer " + jwt)) << server.requests().back().headers;
+    }
+
+    // The JWT is valid for an hour, so it is exchanged once only.
+    const auto exchanges = token_exchange.requests();
+    ASSERT_EQ(exchanges.size(), 1);
+    EXPECT_TRUE(exchanges[0].headers.starts_with("POST /.api/auth/tokenExchange HTTP/1.1\r\n")) << exchanges[0].headers;
+    EXPECT_TRUE(hasHeader(exchanges[0], "Authorization: Bearer access-1")) << exchanges[0].headers;
+    EXPECT_TRUE(hasHeader(exchanges[0], "Content-Type: application/json; charset=utf-8")) << exchanges[0].headers;
+    EXPECT_EQ(exchanges[0].body, R"({"hostname": "127.0.0.1"})");
+    EXPECT_TRUE(identity_provider.requests().empty());
+}
+
+TEST_F(NetworkingOAuthTest, JwtIsRenewedBeforeItExpires)
+{
+    // Both JWTs expire in less than 30 seconds, so the driver gets a new one for every request.
+    const auto jwt_1 = makeJwt("jwt-1", 10);
+    const auto jwt_2 = makeJwt("jwt-2", 10);
+    token_exchange.pushResponse(makeTokenExchangeResponse(jwt_1));
+    token_exchange.pushResponse(makeTokenExchangeResponse(jwt_2));
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+
+    const auto requests = server.requests();
+    ASSERT_EQ(requests.size(), 2);
+    EXPECT_TRUE(hasHeader(requests[0], "Authorization: Bearer " + jwt_1)) << requests[0].headers;
+    EXPECT_TRUE(hasHeader(requests[1], "Authorization: Bearer " + jwt_2)) << requests[1].headers;
+    EXPECT_EQ(token_exchange.requests().size(), 2);
+}
+
+/**
+ * The server rejects the JWT (e.g. because the clocks differ): the driver gets a new JWT and sends
+ * the same request again.
+ */
+TEST_F(NetworkingOAuthTest, JwtIsRenewedWhenTheServerRejectsIt)
+{
+    const auto jwt_1 = makeJwt("jwt-1", 3600);
+    const auto jwt_2 = makeJwt("jwt-2", 3600);
+    token_exchange.pushResponse(makeTokenExchangeResponse(jwt_1));
+    token_exchange.pushResponse(makeTokenExchangeResponse(jwt_2));
+    server.pushResponse(makeExpiredJwtResponse());
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+
+    const auto requests = server.requests();
+    ASSERT_EQ(requests.size(), 2);
+    EXPECT_TRUE(hasHeader(requests[0], "Authorization: Bearer " + jwt_1)) << requests[0].headers;
+    EXPECT_TRUE(hasHeader(requests[1], "Authorization: Bearer " + jwt_2)) << requests[1].headers;
+    EXPECT_EQ(requests[1].body, requests[0].body);
+    EXPECT_EQ(requests[1].headers.substr(0, requests[1].headers.find("\r\n")), requests[0].headers.substr(0, requests[0].headers.find("\r\n")));
+
+    const auto exchanges = token_exchange.requests();
+    ASSERT_EQ(exchanges.size(), 2);
+    EXPECT_TRUE(hasHeader(exchanges[1], "Authorization: Bearer access-1")) << exchanges[1].headers;
+}
+
+TEST_F(NetworkingOAuthTest, RejectedJwtIsRenewedOnlyOnce)
+{
+    token_exchange.pushResponse(makeTokenExchangeResponse(makeJwt("jwt-1", 3600)));
+    token_exchange.pushResponse(makeTokenExchangeResponse(makeJwt("jwt-2", 3600)));
+    setResponse(KeepAlive::KeepAlive, makeExpiredJwtResponse());
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+    EXPECT_TRUE(diag.starts_with("1:[28000][1]HTTP status code: 403")) << diag;
+    EXPECT_EQ(server.requests().size(), 2);
+    EXPECT_EQ(token_exchange.requests().size(), 2);
+}
+
+/**
+ * Other server errors are not retried, and keep the JWT.
+ */
+TEST_F(NetworkingOAuthTest, OtherServerErrorsAreNotRetried)
+{
+    const auto jwt = makeJwt("jwt-1", 3600);
+    token_exchange.pushResponse(makeTokenExchangeResponse(jwt));
+    server.pushResponse(makeErrorResponse(
+        "HTTP/1.1 400 Bad Request", "62",
+        "Code: 62. DB::Exception: Syntax error: failed at position 1. (SYNTAX_ERROR)\n"));
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+    EXPECT_TRUE(diag.starts_with("1:[HY000][1]HTTP status code: 400")) << diag;
+    EXPECT_EQ(server.requests().size(), 1);
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer " + jwt)) << server.requests().back().headers;
+    EXPECT_EQ(token_exchange.requests().size(), 1);
+}
+
+TEST_F(NetworkingOAuthTest, ExpiredAccessTokenIsRefreshed)
+{
+    identity_provider.pushResponse(makeTokenResponse("access-2", R"(,"expires_in":86400,"scope":"openid offline_access")"));
+    const auto jwt = makeJwt("jwt-1", 3600);
+    token_exchange.pushResponse(makeTokenExchangeResponse(jwt));
+    connectWithOAuth("OAuthAccessToken=" + makeJwt("access-1", -60) + ";OAuthRefreshToken=refresh-1;");
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer " + jwt)) << server.requests().back().headers;
+
+    // The access token has expired already, so it is not sent to the token exchange endpoint.
+    const auto refreshes = identity_provider.requests();
+    ASSERT_EQ(refreshes.size(), 1);
+    EXPECT_TRUE(refreshes[0].headers.starts_with("POST /oauth/token HTTP/1.1\r\n")) << refreshes[0].headers;
+    EXPECT_TRUE(hasHeader(refreshes[0], "Content-Type: application/x-www-form-urlencoded")) << refreshes[0].headers;
+    EXPECT_EQ(refreshes[0].headers.find("Authorization:"), std::string::npos) << refreshes[0].headers;
+    EXPECT_EQ(refreshes[0].body, "grant_type=refresh_token&refresh_token=refresh-1&client_id=test-client");
+
+    const auto exchanges = token_exchange.requests();
+    ASSERT_EQ(exchanges.size(), 1);
+    EXPECT_TRUE(hasHeader(exchanges[0], "Authorization: Bearer access-2")) << exchanges[0].headers;
+}
+
+/**
+ * An access token that is not a JWT has no known expiry: the driver uses it until the token
+ * exchange endpoint rejects it, and then gets a new one with the refresh token.
+ */
+TEST_F(NetworkingOAuthTest, AccessTokenIsRefreshedWhenTheTokenExchangeRejectsIt)
+{
+    token_exchange.pushResponse(makeJsonResponse("HTTP/1.1 401 Unauthorized", R"({"error":"Unauthorized"})"));
+    token_exchange.pushResponse(makeTokenExchangeResponse(makeJwt("jwt-1", 3600)));
+    identity_provider.pushResponse(makeTokenResponse("access-2", R"(,"expires_in":86400)"));
+    connectWithOAuth("OAuthAccessToken=access-1;OAuthRefreshToken=refresh-1;");
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+
+    const auto exchanges = token_exchange.requests();
+    ASSERT_EQ(exchanges.size(), 2);
+    EXPECT_TRUE(hasHeader(exchanges[0], "Authorization: Bearer access-1")) << exchanges[0].headers;
+    EXPECT_TRUE(hasHeader(exchanges[1], "Authorization: Bearer access-2")) << exchanges[1].headers;
+    EXPECT_EQ(identity_provider.requests().size(), 1);
+}
+
+TEST_F(NetworkingOAuthTest, RefreshTokenAloneIsEnough)
+{
+    identity_provider.pushResponse(makeTokenResponse("access-2", R"(,"expires_in":86400)"));
+    token_exchange.pushResponse(makeTokenExchangeResponse(makeJwt("jwt-1", 3600)));
+    connectWithOAuth("OAuthRefreshToken=refresh-1;OAuthClientSecret=s3cret/+;");
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+
+    const auto refreshes = identity_provider.requests();
+    ASSERT_EQ(refreshes.size(), 1);
+    // RFC 6749, section 2.3.1: Base64 of the form-encoded "test-client:s3cret%2F%2B".
+    EXPECT_TRUE(hasHeader(refreshes[0], "Authorization: Basic dGVzdC1jbGllbnQ6czNjcmV0JTJGJTJC")) << refreshes[0].headers;
+    EXPECT_EQ(token_exchange.requests().size(), 1);
+}
+
+/**
+ * The identity provider may issue a new refresh token with every access token; the driver uses
+ * the newest one. Without `expires_in`, the expiry of the access token is read from the JWT.
+ */
+TEST_F(NetworkingOAuthTest, NewRefreshTokenIsUsed)
+{
+    identity_provider.pushResponse(makeTokenResponse(makeJwt("access-2", 10), R"(,"refresh_token":"refresh-2")"));
+    identity_provider.pushResponse(makeTokenResponse(makeJwt("access-3", 10), R"(,"refresh_token":"refresh-3")"));
+    token_exchange.pushResponse(makeTokenExchangeResponse(makeJwt("jwt-1", 10)));
+    token_exchange.pushResponse(makeTokenExchangeResponse(makeJwt("jwt-2", 10)));
+    connectWithOAuth("OAuthRefreshToken=refresh-1;");
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+
+    const auto refreshes = identity_provider.requests();
+    ASSERT_EQ(refreshes.size(), 2);
+    EXPECT_EQ(refreshes[0].body, "grant_type=refresh_token&refresh_token=refresh-1&client_id=test-client");
+    EXPECT_EQ(refreshes[1].body, "grant_type=refresh_token&refresh_token=refresh-2&client_id=test-client");
+    EXPECT_EQ(token_exchange.requests().size(), 2);
+}
+
+TEST_F(NetworkingOAuthTest, RejectedAccessTokenIsReportedAs28000)
+{
+    token_exchange.pushResponse(makeJsonResponse("HTTP/1.1 401 Unauthorized", R"({"error":"Unauthorized"})"));
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+    EXPECT_EQ(diag, "1:[28000][1]The token exchange endpoint rejected the OAuth access token: HTTP status code 401: Unauthorized");
+    EXPECT_TRUE(server.requests().empty());
+}
+
+TEST_F(NetworkingOAuthTest, ExpiredAccessTokenWithoutRefreshTokenIsReportedAs28000)
+{
+    token_exchange.pushResponse(makeJsonResponse("HTTP/1.1 401 Unauthorized", R"({"error":"Unauthorized"})"));
+    connectWithOAuth("OAuthAccessToken=" + makeJwt("access-1", -60) + ";");
+
+    const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+    EXPECT_EQ(diag, "1:[28000][1]The token exchange endpoint rejected the OAuth access token: HTTP status code 401: Unauthorized (the access token has expired)");
+    EXPECT_TRUE(server.requests().empty());
+}
+
+/**
+ * A rejected refresh token would be rejected again, so the driver does not send it again.
+ */
+TEST_F(NetworkingOAuthTest, RejectedRefreshTokenIsReportedAs28000)
+{
+    identity_provider.pushResponse(makeJsonResponse("HTTP/1.1 400 Bad Request",
+        R"({"error":"invalid_grant","error_description":"Unknown or invalid refresh token."})"));
+    connectWithOAuth("OAuthRefreshToken=refresh-1;");
+
+    const std::string expected = "1:[28000][1]The identity provider rejected the OAuth refresh token: "
+        "HTTP status code 400: invalid_grant: Unknown or invalid refresh token.";
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }), expected);
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }), expected);
+    EXPECT_EQ(identity_provider.requests().size(), 1);
+    EXPECT_TRUE(token_exchange.requests().empty());
+    EXPECT_TRUE(server.requests().empty());
+}
+
+/**
+ * Other errors of the identity provider may be temporary: the next request tries again.
+ */
+TEST_F(NetworkingOAuthTest, IdentityProviderErrorIsRetriedWithTheNextRequest)
+{
+    identity_provider.pushResponse(makeJsonResponse("HTTP/1.1 503 Service Unavailable", R"({"error":"temporarily_unavailable"})"));
+    identity_provider.pushResponse(makeTokenResponse("access-2", R"(,"expires_in":86400)"));
+    token_exchange.pushResponse(makeTokenExchangeResponse(makeJwt("jwt-1", 3600)));
+    connectWithOAuth("OAuthRefreshToken=refresh-1;");
+
+    const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+    EXPECT_EQ(diag, "1:[HY000][1]Could not get a new OAuth access token: HTTP status code 503: temporarily_unavailable");
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    EXPECT_EQ(identity_provider.requests().size(), 2);
+}
+
+TEST_F(NetworkingOAuthTest, TokenExchangeErrorIsReported)
+{
+    token_exchange.pushResponse(makeJsonResponse("HTTP/1.1 500 Internal Server Error", R"({"error":"Internal error"})"));
+    token_exchange.pushResponse(makeJsonResponse("HTTP/1.1 200 OK", R"({"result":"no token"})"));
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+        "1:[HY000][1]Could not exchange the OAuth access token for a ClickHouse JWT: HTTP status code 500: Internal error");
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+        "1:[HY000][1]The response of the token exchange endpoint has no 'token'");
+    EXPECT_TRUE(server.requests().empty());
+}
+
+TEST_F(NetworkingOAuthTest, RejectedNewAccessTokenIsReportedAs28000)
+{
+    token_exchange.pushResponse(makeJsonResponse("HTTP/1.1 401 Unauthorized", R"({"error":"Unauthorized"})"));
+    token_exchange.pushResponse(makeJsonResponse("HTTP/1.1 403 Forbidden", R"({"error":"Forbidden"})"));
+    identity_provider.pushResponse(makeTokenResponse("access-2", R"(,"expires_in":86400)"));
+    connectWithOAuth("OAuthAccessToken=access-1;OAuthRefreshToken=refresh-1;");
+
+    const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+    EXPECT_EQ(diag, "1:[28000][1]The token exchange endpoint rejected the OAuth access token that the identity provider issued: HTTP status code 403: Forbidden");
+    EXPECT_EQ(token_exchange.requests().size(), 2);
+    EXPECT_EQ(identity_provider.requests().size(), 1);
+    EXPECT_TRUE(server.requests().empty());
+}
