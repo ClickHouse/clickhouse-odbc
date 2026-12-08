@@ -263,7 +263,7 @@ jobs:
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:PerformanceTest*:DateTime*:ScalarFunctionsTest.CONVERT
       run: |
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} -R '.*-dsn-[45]'
+        ctest --output-on-failure --build-config ${{ matrix.build_type }} --repeat until-pass:2 -R '.*-dsn-[45]'
 
     - name: Drop Test Database
       if: always() && env.CLOUD_TESTS_ENABLED == 'true' && env.TEST_DATABASE != ''

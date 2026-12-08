@@ -13,7 +13,8 @@ description: >
 
 This skill is the single source of truth for the **Priority** of
 `ClickHouse/clickhouse-odbc` issues. People and automated triage use the same
-rules.
+rules. Apply them in the same way to every reporter: a report of a workload, a
+trace, or a reproduction with the public API is evidence, whoever sends it.
 
 The value goes into the org issue field **Priority** (`Urgent`, `High`,
 `Medium`, `Low`). The field is visible to org members only. An automated tool
@@ -47,9 +48,10 @@ vulnerability that is not public yet").
   (**Security** → **Report a vulnerability**), never in a public issue,
   comment, or pull request. If a public issue reports it, copy the title, the
   text, and the comments of the issue into the report first.
-- Set no Priority on the public issue. Close it with a comment that gives no
-  details, and ask a repository administrator to delete it: closing does not
-  hide the text of the issue.
+- Set no Priority on the public issue, and do not comment on it, close it, or
+  lock it. A maintainer decides whether to close or lock it, or to ask a
+  repository administrator to delete it: closing does not hide the text of the
+  issue.
 - Rate the vulnerability with the rules below, and put the level and its reason
   into the private report as the proposed severity.
 
@@ -85,6 +87,26 @@ connector issues are driver issues. Rate it by the driver path that Power BI
 uses. When the root cause is in the connector, say in the reason that the fix
 belongs in the connector.
 
+**Then look at the trigger**: the input, the type, the option, or the setup
+that the defect needs. A common function or type alone says little. Rate the
+trigger of the defect, not the trigger of the reproduction in the issue: a
+short reproduction often uses a rare value for a defect that common values also
+show.
+
+- When the defect needs a trigger that few applications have, use **Narrow**,
+  also when the path is Core or Common. Examples: an input that few
+  applications send (control characters in an `Enum` name), an option that is
+  not the default and that no common setup sets, a rare server setting.
+- A trigger that is not the default can still be common, for example a setting
+  that a proxy, a common tool, or a framework sets, or SQL that a common tool
+  such as Power BI generates. Then keep the tier of the path.
+- Count a trigger once: when the tier table already gives a tier to the option
+  (for example an optional DSN parameter such as `Compression`, or SQL that
+  only one application other than Power BI generates, which are Common), the
+  option does not lower the tier again.
+- When you cannot tell how common the trigger is, keep the tier of the path.
+- The trigger never gives Satellite, and never raises the tier.
+
 ### Platform
 
 | Tier   | Platforms |
@@ -94,7 +116,16 @@ belongs in the connector.
 
 ## 2. Severity
 
-First name the **impacts** of the issue with the classification skill of this
+**Check the contract first.** Compare the reported behavior with the docs, the
+tests, and the earlier decisions of the maintainers. A request to change a
+behavior that the docs or the tests define is a proposal: rate it as a feature
+request (last row), not as a defect. A confirmed vulnerability (the impact
+Security, part vulnerability, of the classification skill) is not a proposal,
+also when it is already public (a published CVE or GHSA): rate it with the
+first row, also when the docs or the tests define the behavior, unless the
+caller turned the protection off on purpose (for example `SSLMode=allow`).
+
+Then name the **impacts** of the issue with the classification skill of this
 repository
 ([`../issue-classification/SKILL.md`](../issue-classification/SKILL.md)): none,
 one, or more of Security (part vulnerability or part authentication), Data
@@ -105,10 +136,18 @@ highest row applies:
 
 | Severity                | Use when |
 | ----------------------- | -------- |
-| Wrong data or security  | impact **Data integrity**: the driver returns or stores wrong or incomplete data with no error, or reports success for a query that failed; or impact **Security** with a vulnerability (for a vulnerability in a dependency: only when the client calls the vulnerable code) |
-| Broken, no workaround   | the feature fails (an error, a hang, a crash, a leak that ends in a crash or in exhausted connections), and the caller has no reasonable workaround; also a wrong or incomplete error with no workaround: the failure is reported, but its SQLSTATE, native code, or message is wrong or lost. The impact **Stability** (a hang, a crash, such a leak) uses this row when the caller has no reasonable workaround |
-| Workaround exists       | the feature fails, but the caller can avoid the failure with a small change (name the workaround in the reason); also impact **Performance** of a defect: a result that is correct but slow or uses too much memory (a request to make an operation faster is a feature request: last row) |
-| Cosmetic, docs, feature | wrong log or message text, documentation, a feature request; also a request to make an operation faster, and a dependency update (also one for a vulnerability in a dependency, in code that the client does not call) |
+| Wrong data or security  | impact **Data integrity**: the driver returns or stores wrong or incomplete data with no error, or reports success for a query that failed, or keeps a write although it reported an error; or impact **Security** with a vulnerability (for a vulnerability in a dependency: only when the client calls the vulnerable code) |
+| Broken, no workaround   | the feature fails (an error, a hang, a crash, a leak that ends in a crash or in exhausted connections), and the caller has no reasonable workaround; also an error with the wrong SQLSTATE or native code, when the error handler that the docs describe does not catch it (an error message that is only wrong or not clear is in the last row). The impact **Stability** (a hang, a crash, such a leak) uses this row when the caller has no reasonable workaround; also impact **Performance** when a supported workload can no longer finish within its time or memory budget |
+| Workaround exists       | the feature fails, but the caller can avoid the failure with a small change (name the workaround in the reason); also impact **Performance** of a defect: a correct result with a measured slowdown or memory use that materially delays a workload, and a Performance defect with no measurement yet (a request to make an operation faster is a feature request: last row) |
+| Cosmetic, docs, feature | wrong log or message text (also an error message that is wrong, not clear, or incomplete when the SQLSTATE and the native code of the error are correct, for example for an input that is not valid and that the driver rejects with an awkward message), documentation, a feature request; also a request to make an operation faster, and a dependency update (also one for a vulnerability in a dependency, in code that the client does not call); also impact **Performance** of a defect with a small measured effect on the workload (for example 5% slower) |
+
+**A reasonable workaround** keeps the result that the caller asked for, in the
+caller's setup, with a small and safe change (name it in the reason). These are
+not reasonable workarounds: a change to another protocol or transport, skipping
+a required authentication or TLS check, and a check of every returned row or
+value. When the only workaround for a failure is one of these, use the row
+"Broken, no workaround". Rate the impact Performance by its effect (the
+Performance parts of the rows above), not by its workaround.
 
 An issue that has the impact Security with no vulnerability (an authentication
 method that does not work or is missing) does not use the first row. Rate an
@@ -187,5 +226,9 @@ Write one line with the value:
 
 `<tier> (<path>; <platform>) · <impacts, or "no impact"> · <severity> · <modifiers, or "no modifier"> → <level>.`
 
-Name the workaround when the severity is "Workaround exists". When the
-confidence is `LOW`, say what is missing.
+Name the workaround when the severity is "Workaround exists". When the trigger
+sets the tier, name it after the path and the platform, for example
+`Narrow (SQLGetData of Enum8; Windows x64; trigger: control characters in an Enum name)`.
+For the impact Performance, give the measurements before and after, and the
+limit that the workload hits. When the confidence is `LOW`, say what is
+missing.
