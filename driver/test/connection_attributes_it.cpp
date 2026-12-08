@@ -207,6 +207,10 @@ INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, MetadataIdTest,
  * 3. "SQL_ATTR_RESET_CONNECTION is only used in communication between the Driver Manager and a driver. An application
  *    cannot set this attribute directly." unixODBC passes the call of an application to the driver, so the tests set
  *    it as the Driver Manager does. If the Windows Driver Manager rejects the call itself, the tests are skipped there.
+ * 4. The reset restores the values of the connect, also of the attributes that the application set before the connect.
+ *    On a pool hit, unixODBC does not send the pre-connect attributes of the next user to the driver (it gives the
+ *    handle those of the pooled connection), so a reset to the defaults would lose them for an application that sets
+ *    them before each connect. The Windows Driver Manager sets the pre-connect attributes of the next user itself.
  **********************************************************************************************************************/
 class ResetConnectionTest
     : public ConnectionAttributesTest
@@ -236,12 +240,11 @@ protected:
             hdbc, SQL_ATTR_CURRENT_CATALOG, value.data(), static_cast<SQLINTEGER>(value.size() * sizeof(PTChar))));
     }
 
-    void reconnect(const std::string & connection_string)
+    void disconnect()
     {
         ODBC_CALL_ON_STMT_THROW(hstmt, SQLFreeHandle(SQL_HANDLE_STMT, hstmt));
         hstmt = nullptr;
         ODBC_CALL_ON_DBC_THROW(hdbc, SQLDisconnect(hdbc));
-        connect(connection_string);
     }
 
     // Changes the attributes as a user of the connection can, resets the connection, and checks that the attributes
@@ -278,8 +281,26 @@ TEST_F(ResetConnectionTest, RestoresTheAttributesOfTheConnect)
 // The catalog after the reset is the Database of the connection string, not the default database of the server.
 TEST_F(ResetConnectionTest, RestoresTheDatabaseOfTheConnectionString)
 {
-    reconnect("DSN=" + TestEnvironment::getInstance().getDSN() + ";Database=system");
+    disconnect();
+    connect("DSN=" + TestEnvironment::getInstance().getDSN() + ";Database=system");
     changeResetAndCheck();
+}
+
+// An attribute that the application set before the connect keeps that value after the reset.
+TEST_F(ResetConnectionTest, RestoresTheAttributesSetBeforeTheConnect)
+{
+    disconnect();
+    ODBC_CALL_ON_DBC_THROW(hdbc, setUIntegerAttr(SQL_ATTR_METADATA_ID, SQL_TRUE));
+    connectWithDSN(TestEnvironment::getInstance().getDSN());
+    ASSERT_EQ(getUIntegerAttr(SQL_ATTR_METADATA_ID), static_cast<SQLUINTEGER>(SQL_TRUE));
+
+    ODBC_CALL_ON_DBC_THROW(hdbc, setUIntegerAttr(SQL_ATTR_METADATA_ID, SQL_FALSE));
+    const auto rc = resetConnection(SQL_RESET_CONNECTION_YES);
+    if (rejectedByDriverManager(rc))
+        GTEST_SKIP() << "The Driver Manager does not pass SQL_ATTR_RESET_CONNECTION to the driver";
+    ASSERT_EQ(rc, SQL_SUCCESS) << extract_diagnostics(hdbc, SQL_HANDLE_DBC);
+
+    EXPECT_EQ(getUIntegerAttr(SQL_ATTR_METADATA_ID), static_cast<SQLUINTEGER>(SQL_TRUE));
 }
 
 TEST_F(ResetConnectionTest, AttributesSetAfterTheResetApply)
