@@ -335,7 +335,6 @@ jobs:
         # certificate in CurrentUser\MY. Both are removed again after the tests, also when a step fails.
         $ca = $null
         $client = $null
-        $cleanupErrors = @()
         $status = 1
         try {
           $ca = Import-Certificate -FilePath "$env:CH_ODBC_TLS_TEST_CERTS\ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
@@ -348,16 +347,17 @@ jobs:
         }
         finally {
           # Each removal runs also when the other fails, and a failed removal fails the step.
+          $cleanupFailed = $false
           if ($client) {
-            Remove-Item -Path "Cert:\CurrentUser\My\$($client.Thumbprint)" -DeleteKey `
-              -ErrorAction Continue -ErrorVariable +cleanupErrors
+            try { Remove-Item -Path "Cert:\CurrentUser\My\$($client.Thumbprint)" -DeleteKey -ErrorAction Stop }
+            catch { Write-Host "::error::Cannot remove the test client certificate: $_"; $cleanupFailed = $true }
           }
           if ($ca) {
-            Remove-Item -Path "Cert:\LocalMachine\Root\$($ca.Thumbprint)" `
-              -ErrorAction Continue -ErrorVariable +cleanupErrors
+            try { Remove-Item -Path "Cert:\LocalMachine\Root\$($ca.Thumbprint)" -ErrorAction Stop }
+            catch { Write-Host "::error::Cannot remove the test CA: $_"; $cleanupFailed = $true }
           }
         }
-        if ($cleanupErrors -and $status -eq 0) { $status = 1 }
+        if ($cleanupFailed -and $status -eq 0) { $status = 1 }
         exit $status
 
     - name: Drop Test Database

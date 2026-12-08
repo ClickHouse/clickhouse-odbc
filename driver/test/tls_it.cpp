@@ -126,9 +126,9 @@ struct TLSCase {
     // For a refused case: connections that differ from it in one point each, and must connect, in the
     // same process, so that the refusal has only the reason that the case tests.
     std::vector<TLSConnection> controls = {};
-    // For a refused case: the driver can refuse the connection string already at connect, before it
-    // sends a request, also with no VerifyConnectionEarly.
-    bool may_refuse_at_connect = false;
+    // For a refused case: the driver refuses the connection string at connect, before it sends a request,
+    // also with no VerifyConnectionEarly.
+    bool refused_at_connect = false;
 };
 
 void PrintTo(const TLSCase & test_case, std::ostream * os) {
@@ -342,11 +342,11 @@ TEST_P(TLSTest, Query) {
         disconnect();
     }
 
+    const auto refused_at_connect =
+        !test_case.connects && (test_case.connection.verify_early || test_case.refused_at_connect);
     auto connection_string = fromUTF8<PTChar>(connectionString(test_case.connection));
     const auto rc = SQLDriverConnect(
         hdbc, NULL, ptcharCast(connection_string.data()), SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT);
-    const auto refused_at_connect = !test_case.connects &&
-        (test_case.connection.verify_early || (test_case.may_refuse_at_connect && rc == SQL_ERROR));
 
     // The SQLSTATE of a refusal is not checked: the driver reports HY000 for all transport errors (#606).
     if (refused_at_connect) {
@@ -457,6 +457,8 @@ std::vector<TLSCase> tlsCases() {
 
         // The other forms of PrivateKeyFile (README): a reference to the certificate in the store, and a
         // PKCS#12 file, which is not supported. The control names the certificate by its common name.
+        // The PKCS#12 case must be refused at connect, where the driver checks the value: a refusal at
+        // the query could also come from curl, which cannot open client.pfx without its password.
         // CertificateFile is ignored: the client presents the certificate of PrivateKeyFile, not the
         // file, and a store reference in CertificateFile presents no certificate (the control has the
         // same reference in PrivateKeyFile).
@@ -470,7 +472,7 @@ std::vector<TLSCase> tlsCases() {
         TLSCase{"ClientCertificatePKCS12File",
             {.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::PKCS12File}, false,
             {TLSConnection{.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::Default}},
-            /* may_refuse_at_connect = */ true},
+            /* refused_at_connect = */ true},
 #endif
     };
     return cases;
