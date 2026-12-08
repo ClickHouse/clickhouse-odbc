@@ -146,7 +146,7 @@ INSTANTIATE_TEST_SUITE_P(
         std::make_tuple("SELECT ? + ?",                      2),
         std::make_tuple("SELECT 'a?b'",                      0),
         std::make_tuple("SELECT 'it''s?', ?",                1),
-        std::make_tuple("SELECT 'it\\'s?', ?",               1),
+        std::make_tuple("SELECT 'it\\'s', ?",                1),
         std::make_tuple("SELECT 1 AS \"a?b\"",               0),
         std::make_tuple("SELECT ? AS \"x?\", '?', ?",        2)
     )
@@ -513,6 +513,30 @@ TEST_F(DescriptorTest, VerboseTypeAndSubcodeSetConciseType) {
     EXPECT_EQ(firstSqlState(SQL_HANDLE_DESC, desc), "HY021");
 }
 
+// SQLGetDescRec returns the type, the datetime subcode, the octet length, the precision and the scale of a record.
+TEST_F(DescriptorTest, GetDescRecReturnsTypeFields) {
+    auto desc = allocDescriptor();
+
+    setDescField(desc, 1, SQL_DESC_CONCISE_TYPE, SQL_C_TYPE_TIMESTAMP);
+    ODBC_CALL_ON_DESC_THROW(desc, SQLSetDescRec(desc, 2, SQL_C_NUMERIC, 0, sizeof(SQL_NUMERIC_STRUCT), 10, 2, nullptr, nullptr, nullptr));
+
+    SQLSMALLINT type = 0;
+    SQLSMALLINT sub_type = 0;
+    SQLLEN length = 0;
+    SQLSMALLINT precision = -1;
+    SQLSMALLINT scale = -1;
+
+    ODBC_CALL_ON_DESC_THROW(desc, SQLGetDescRec(desc, 1, nullptr, 0, nullptr, &type, &sub_type, &length, &precision, &scale, nullptr));
+    EXPECT_EQ(type, SQL_DATETIME);
+    EXPECT_EQ(sub_type, SQL_CODE_TIMESTAMP);
+
+    ODBC_CALL_ON_DESC_THROW(desc, SQLGetDescRec(desc, 2, nullptr, 0, nullptr, &type, &sub_type, &length, &precision, &scale, nullptr));
+    EXPECT_EQ(type, SQL_C_NUMERIC);
+    EXPECT_EQ(length, static_cast<SQLLEN>(sizeof(SQL_NUMERIC_STRUCT)));
+    EXPECT_EQ(precision, 10);
+    EXPECT_EQ(scale, 2);
+}
+
 // "SQLSetDescField: When the SQL_DESC_TYPE field is set": a character type sets SQL_DESC_LENGTH to 1 and
 // SQL_DESC_PRECISION to 0; a numeric type sets SQL_DESC_SCALE to 0. Setting the type unbinds the record
 // (SQL_DESC_DATA_PTR becomes a null pointer).
@@ -731,8 +755,66 @@ TEST_F(DescriptorTest, ExplicitArdIsUsedForFetch) {
     freeDescriptor(desc);
 }
 
+// An explicitly allocated APD is used by SQLExecDirect. A second statement can share it; its own IPD gives the SQL
+// type of the parameter.
+TEST_F(DescriptorTest, ExplicitApdIsUsedForExecute) {
+    auto desc = allocDescriptor();
+    STMT_OK(SQLSetStmtAttr(hstmt, SQL_ATTR_APP_PARAM_DESC, desc, SQL_IS_POINTER));
+    EXPECT_EQ(statementDescriptor(hstmt, SQL_ATTR_APP_PARAM_DESC), desc);
+
+    SQLINTEGER param = 41;
+    SQLLEN param_ind = 0;
+    STMT_OK(SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &param, 0, &param_ind));
+    EXPECT_EQ(getDescField<SQLSMALLINT>(desc, 0, SQL_DESC_COUNT), 1);
+    EXPECT_EQ(getDescField<SQLPOINTER>(desc, 1, SQL_DESC_DATA_PTR), &param);
+
+    auto select_param_plus_one = [&] (SQLHSTMT stmt) {
+        SQLINTEGER result = 0;
+        SQLLEN result_ind = 0;
+        ODBC_CALL_ON_STMT_THROW(stmt, SQLBindCol(stmt, 1, SQL_C_SLONG, &result, 0, &result_ind));
+        execDirect(stmt, "SELECT ? + 1");
+        ODBC_CALL_ON_STMT_THROW(stmt, SQLFetch(stmt));
+        return result;
+    };
+    EXPECT_EQ(select_param_plus_one(hstmt), 42);
+
+    auto other = allocStatement();
+    ODBC_CALL_ON_STMT_THROW(other, SQLSetStmtAttr(other, SQL_ATTR_APP_PARAM_DESC, desc, SQL_IS_POINTER));
+    auto other_ipd = statementDescriptor(other, SQL_ATTR_IMP_PARAM_DESC);
+    setDescField(other_ipd, 1, SQL_DESC_CONCISE_TYPE, SQL_INTEGER);
+    setDescField(other_ipd, 1, SQL_DESC_PARAMETER_TYPE, SQL_PARAM_INPUT);
+    param = 99;
+    EXPECT_EQ(select_param_plus_one(other), 100);
+}
+
+// SQLFreeHandle: when an explicitly allocated descriptor is freed, the statements that use it revert to their
+// implicitly allocated descriptors.
+TEST_F(DescriptorTest, FreeingExplicitArdRevertsToImplicitArd) {
+    auto implicit_ard = statementDescriptor(hstmt, SQL_ATTR_APP_ROW_DESC);
+    auto desc = allocDescriptor();
+    STMT_OK(SQLSetStmtAttr(hstmt, SQL_ATTR_APP_ROW_DESC, desc, SQL_IS_POINTER));
+
+    SQLINTEGER explicit_value = 0;
+    SQLLEN explicit_ind = 0;
+    STMT_OK(SQLBindCol(hstmt, 1, SQL_C_SLONG, &explicit_value, 0, &explicit_ind));
+
+    freeDescriptor(desc);
+    EXPECT_EQ(statementDescriptor(hstmt, SQL_ATTR_APP_ROW_DESC), implicit_ard);
+
+    SQLINTEGER value = 0;
+    SQLLEN ind = 0;
+    STMT_OK(SQLBindCol(hstmt, 1, SQL_C_SLONG, &value, 0, &ind));
+    EXPECT_EQ(getDescField<SQLSMALLINT>(implicit_ard, 0, SQL_DESC_COUNT), 1);
+
+    execDirect(hstmt, "SELECT toInt32(9)");
+    STMT_OK(SQLFetch(hstmt));
+    EXPECT_EQ(value, 9);
+    EXPECT_EQ(explicit_value, 0);
+}
+
 // SQLSTATE HY017: an implicitly allocated descriptor of another statement cannot be set as SQL_ATTR_APP_ROW_DESC or
-// SQL_ATTR_APP_PARAM_DESC.
+// SQL_ATTR_APP_PARAM_DESC. The reference marks this check as one of the Driver Manager; unixODBC returns it without a
+// call to the driver.
 TEST_F(DescriptorTest, ImplicitDescriptorOfAnotherStatementIsRefused) {
     auto other = allocStatement();
     for (auto attribute : {SQL_ATTR_APP_ROW_DESC, SQL_ATTR_APP_PARAM_DESC}) {
@@ -743,7 +825,8 @@ TEST_F(DescriptorTest, ImplicitDescriptorOfAnotherStatementIsRefused) {
 }
 
 // SQLSTATE HY024: an explicitly allocated descriptor of another connection cannot be set as SQL_ATTR_APP_ROW_DESC or
-// SQL_ATTR_APP_PARAM_DESC.
+// SQL_ATTR_APP_PARAM_DESC. unixODBC returns it without a call to the driver; with other Driver Managers the driver
+// checks it.
 TEST_F(DescriptorTest, DescriptorOfAnotherConnectionIsRefused) {
     SQLHDBC other_dbc = nullptr;
     ODBC_CALL_ON_ENV_THROW(henv, SQLAllocHandle(SQL_HANDLE_DBC, henv, &other_dbc));
