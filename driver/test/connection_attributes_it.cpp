@@ -92,11 +92,10 @@ TEST_F(ConnectionAttributesTest, CurrentCatalogIsTheDatabaseOfTheConnection)
 namespace {
 
 // The length that SQLGetConnectAttr reports for a truncated value, or for a NULL ValuePtr.
-// Between an ANSI application and the ANSI driver, the Windows Driver Manager does not pass the length of the driver
-// through in these two cases: for the 7-byte value "default" it reports 14, the length of the value in UTF-16. With a
-// buffer that is large enough, it reports the length of the driver (CurrentCatalogIsTheDatabaseOfTheConnection). The
-// driver calculates the length in the same way for each buffer size, and unixODBC passes it through unchanged, so the
-// exact length is checked there.
+// For an ANSI application, with either driver, the Windows Driver Manager reports in these two cases the length of the
+// value in UTF-16: 14 for the 7-byte value "default". With a buffer that is large enough, it reports the length in the
+// encoding of the application (CurrentCatalogIsTheDatabaseOfTheConnection). unixODBC reports the length in the
+// encoding of the application in all cases, so the exact length is checked there.
 void expectTruncatedLength(SQLINTEGER length, const std::string & value)
 {
     const auto full_length = static_cast<SQLINTEGER>(fromUTF8<PTChar>(value).size() * sizeof(PTChar));
@@ -386,8 +385,9 @@ INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, EndTranTest,
 /***********************************************************************************************************************
  * Environment attributes. The Driver Manager answers SQLGetEnvAttr and SQLSetEnvAttr itself. Of the attributes below,
  * only SQL_ATTR_ODBC_VERSION reaches the driver: the Driver Manager sets it in the driver's environment when the
- * application connects. The driver's behavior differs only between ODBC 2 and ODBC 3.x, so the test cannot tell
- * SQL_OV_ODBC3 and SQL_OV_ODBC3_80 apart in the driver.
+ * application connects. The driver's behavior differs only between ODBC 2 and ODBC 3.x, and its default is ODBC 3.80.
+ * So only the ODBC 2 case shows that the version reaches the driver, and the test cannot tell SQL_OV_ODBC3 and
+ * SQL_OV_ODBC3_80 apart in the driver.
  ***********************************************************************************************************************
  * 1. SQL_ATTR_ODBC_VERSION: with SQL_OV_ODBC3 and SQL_OV_ODBC3_80, "the CatalogName argument in a call to SQLTables
  *    accepts a search pattern"; with SQL_OV_ODBC2, it "does not accept a search pattern".
@@ -486,14 +486,27 @@ TEST_P(OdbcVersionTest, ReachesTheDriver)
     const std::set<std::pair<std::string, std::string>> system_tables = tables("system");
     EXPECT_EQ(system_tables, decltype(system_tables){system_one});
 
-    // Another database can match the pattern too: ODBC 3.x must give system.one, ODBC 2 only a database that has
-    // the literal name.
+    // Another database can have a table "one" and match the pattern too. ODBC 3.x gives system.one and only catalogs
+    // that match the pattern ("syst", one character, "m"); ODBC 2 gives only a catalog with the literal name.
+    const auto matches_pattern = [](const std::string & catalog) {
+        if (catalog.size() < 6 || catalog.compare(0, 4, "syst") != 0 || catalog.back() != 'm')
+            return false;
+        // The character between "syst" and "m" is one UTF-8 character: a lead byte and its continuation bytes only.
+        const auto middle = catalog.substr(4, catalog.size() - 5);
+        const auto is_continuation = [](char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; };
+        return !is_continuation(middle.front())
+            && std::all_of(middle.begin() + 1, middle.end(), is_continuation);
+    };
     const auto pattern_tables = tables("syst_m");
+    for (const auto & [catalog, table] : pattern_tables)
+        EXPECT_EQ(table, "one") << catalog;
     if (odbc_version == SQLINTEGER{SQL_OV_ODBC2}) {
         for (const auto & [catalog, table] : pattern_tables)
             EXPECT_EQ(catalog, "syst_m") << table;
     } else {
         EXPECT_EQ(pattern_tables.count(system_one), 1u);
+        for (const auto & [catalog, table] : pattern_tables)
+            EXPECT_TRUE(matches_pattern(catalog)) << catalog << "." << table;
     }
 }
 
