@@ -107,7 +107,8 @@ protected:
     }
 
     // The result format of the DSN (README, "URL query string"): the parameter default_format of
-    // the query string of its Url, or ODBCDriver2.
+    // the query string of its Url, or ODBCDriver2. The test DSNs write the parameter as it is,
+    // without URL encoding.
     static std::string resultFormat() {
         const auto & dsn = TestEnvironment::getInstance().getDSN();
         char url[4096] = {};
@@ -297,6 +298,7 @@ TEST_F(NanodbcTest, ReadsStringsOfDifferentLengths) {
         std::vector<std::string> names;
         do {
             EXPECT_EQ(result.get<std::string>(2), "ABC") << result.get<std::string>(0);
+            EXPECT_FALSE(result.get<std::string>(0).empty());
             names.push_back(result.get<std::string>(0));
         } while (result.next());
         EXPECT_EQ(static_cast<long>(names.size()), count);
@@ -417,7 +419,7 @@ TEST_F(NanodbcTest, ReadsIntegerArithmetic) {
 
 TEST_F(NanodbcTest, ReadsDateValues) {
     if (resultFormat() != "ODBCDriver2")
-        GTEST_SKIP() << "RowBinaryWithNamesAndTypes does not read every type yet (#515, #692)";
+        GTEST_SKIP() << "RowBinaryWithNamesAndTypes does not read every type yet (#515)";
 
     auto result = nanodbc::execute(connection, "SELECT toDate('2020-01-02'), toDate32('1900-01-01')");
     ASSERT_TRUE(result.next());
