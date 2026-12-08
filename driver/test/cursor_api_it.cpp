@@ -79,6 +79,14 @@ std::vector<SQLBIGINT> sequence(SQLBIGINT first, std::size_t count)
     return result;
 }
 
+// The text of a bound SQL_C_CHAR buffer up to its terminator, with no read past the end of the buffer.
+template <std::size_t size>
+std::string textOf(const SQLCHAR (&buffer)[size])
+{
+    const auto * begin = reinterpret_cast<const char *>(buffer);
+    return std::string(begin, std::find(begin, begin + size, '\0'));
+}
+
 std::string numbersQuery(std::size_t count, SQLBIGINT first = 0)
 {
     return "SELECT toInt64(number + " + std::to_string(first) + ") FROM numbers(" + std::to_string(count) + ") ORDER BY number";
@@ -111,7 +119,12 @@ public:
     {
         ODBC_CALL_ON_ENV_THROW(henv, SQLAllocHandle(SQL_HANDLE_DBC, henv, &dbc));
         auto dsn = fromUTF8<PTChar>(TestEnvironment::getInstance().getDSN());
-        ODBC_CALL_ON_DBC_THROW(dbc, SQLConnect(dbc, ptcharCast(dsn.data()), SQL_NTS, nullptr, 0, nullptr, 0));
+        try {
+            ODBC_CALL_ON_DBC_THROW(dbc, SQLConnect(dbc, ptcharCast(dsn.data()), SQL_NTS, nullptr, 0, nullptr, 0));
+        } catch (...) {
+            SQLFreeHandle(SQL_HANDLE_DBC, dbc);
+            throw;
+        }
     }
 
     ObserverConnection(const ObserverConnection &) = delete;
@@ -128,7 +141,7 @@ public:
     {
         SQLHSTMT stmt = nullptr;
         ODBC_CALL_ON_DBC_THROW(dbc, SQLAllocHandle(SQL_HANDLE_STMT, dbc, &stmt));
-        auto free_stmt = [](SQLHSTMT stmt) { SQLFreeHandle(SQL_HANDLE_STMT, stmt); };
+        auto free_stmt = [](SQLHSTMT handle) { SQLFreeHandle(SQL_HANDLE_STMT, handle); };
         auto stmt_cleanup = std::unique_ptr<void, decltype(free_stmt)>(stmt, free_stmt);
 
         ODBC_CALL_ON_STMT_THROW(stmt, execDirect(stmt, query));
@@ -330,6 +343,7 @@ TEST_P(FetchScrollRowsetTest, ReturnsRowsetsWithStatusAndCount)
         // Values that the driver never writes, so that each check sees what this fetch wrote.
         // (SQL_ROW_SUCCESS is 0, the value of a zero-initialized array.)
         constexpr SQLUSMALLINT status_not_set = 0xFFFF;
+        rows_fetched = 12345;
         std::fill(std::begin(row_status), std::end(row_status), status_not_set);
         std::fill(std::begin(numbers), std::end(numbers), SQLBIGINT{-1});
         std::fill(std::begin(number_indicators), std::end(number_indicators), SQLLEN{-12345});
@@ -362,12 +376,12 @@ TEST_P(FetchScrollRowsetTest, ReturnsRowsetsWithStatusAndCount)
                 EXPECT_EQ(rows[i].number, expected_number) << "row " << i;
                 EXPECT_EQ(rows[i].number_indicator, static_cast<SQLLEN>(sizeof(SQLBIGINT))) << "row " << i;
                 EXPECT_EQ(rows[i].text_indicator, expected_text_bytes) << "row " << i;
-                EXPECT_EQ(std::string(reinterpret_cast<const char *>(rows[i].text)), expected_text) << "row " << i;
+                EXPECT_EQ(textOf(rows[i].text), expected_text) << "row " << i;
             } else {
                 EXPECT_EQ(numbers[i], expected_number) << "row " << i;
                 EXPECT_EQ(number_indicators[i], static_cast<SQLLEN>(sizeof(SQLBIGINT))) << "row " << i;
                 EXPECT_EQ(text_indicators[i], expected_text_bytes) << "row " << i;
-                EXPECT_EQ(std::string(reinterpret_cast<const char *>(texts[i])), expected_text) << "row " << i;
+                EXPECT_EQ(textOf(texts[i]), expected_text) << "row " << i;
             }
         }
 
