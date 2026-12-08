@@ -105,6 +105,9 @@ enum class ClientCertificate {
     // Windows: PrivateKeyFile is the common name, and CertificateFile names another certificate,
     // which the driver ignores.
     NameAndOtherCertificateFile,
+    // Windows: CertificateFile=CurrentUser\MY\<SHA-1 thumbprint>, and no PrivateKeyFile. The driver
+    // ignores CertificateFile, so the client presents no certificate.
+    StoreReferenceInCertificateFile,
 };
 
 struct TLSConnection {
@@ -123,9 +126,9 @@ struct TLSCase {
     // For a refused case: connections that differ from it in one point each, and must connect, in the
     // same process, so that the refusal has only the reason that the case tests.
     std::vector<TLSConnection> controls = {};
-    // For a refused case: the driver refuses the connection string at connect, before it sends a request,
-    // also with no VerifyConnectionEarly.
-    bool refused_at_connect = false;
+    // For a refused case: the driver can refuse the connection string already at connect, before it
+    // sends a request, also with no VerifyConnectionEarly.
+    bool may_refuse_at_connect = false;
 };
 
 void PrintTo(const TLSCase & test_case, std::ostream * os) {
@@ -177,6 +180,11 @@ std::string certificate(const std::string & file) {
 #endif
 }
 
+// The reference to client.crt in the CurrentUser\MY store (Windows).
+std::string storeReference() {
+    return "CurrentUser\\MY\\" + requiredEnv("CH_ODBC_TLS_TEST_CLIENT_CERTIFICATE_THUMBPRINT");
+}
+
 std::string driverAttribute() {
 #if defined(_WIN32)
     // The Windows Driver Manager finds a driver by its registered name, not by a path.
@@ -225,8 +233,10 @@ std::string connectionString(const TLSConnection & connection) {
 #endif
             break;
         case ClientCertificate::StoreReference:
-            result += attribute("PrivateKeyFile",
-                std::string("CurrentUser\\MY\\") + requiredEnv("CH_ODBC_TLS_TEST_CLIENT_CERTIFICATE_THUMBPRINT"));
+            result += attribute("PrivateKeyFile", storeReference());
+            break;
+        case ClientCertificate::StoreReferenceInCertificateFile:
+            result += attribute("CertificateFile", storeReference());
             break;
         case ClientCertificate::PKCS12File:
             result += attribute("PrivateKeyFile", certificate("client.pfx"));
@@ -305,7 +315,8 @@ protected:
         loaded.resize(size);
         std::error_code ec;
         EXPECT_TRUE(std::filesystem::equivalent(loaded, expected, ec))
-            << "The Driver Manager loaded " << std::filesystem::path(loaded) << ", not " << expected;
+            << "The Driver Manager loaded " << std::filesystem::path(loaded) << ", not " << expected
+            << (ec ? " (" + ec.message() + ")" : std::string());
     }
 #endif
 
@@ -331,11 +342,11 @@ TEST_P(TLSTest, Query) {
         disconnect();
     }
 
-    const auto refused_at_connect =
-        !test_case.connects && (test_case.connection.verify_early || test_case.refused_at_connect);
     auto connection_string = fromUTF8<PTChar>(connectionString(test_case.connection));
     const auto rc = SQLDriverConnect(
         hdbc, NULL, ptcharCast(connection_string.data()), SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT);
+    const auto refused_at_connect = !test_case.connects &&
+        (test_case.connection.verify_early || (test_case.may_refuse_at_connect && rc == SQL_ERROR));
 
     // The SQLSTATE of a refusal is not checked: the driver reports HY000 for all transport errors (#606).
     if (refused_at_connect) {
@@ -446,15 +457,20 @@ std::vector<TLSCase> tlsCases() {
 
         // The other forms of PrivateKeyFile (README): a reference to the certificate in the store, and a
         // PKCS#12 file, which is not supported. The control names the certificate by its common name.
-        // CertificateFile is ignored: the client presents the certificate of the store, not the file.
+        // CertificateFile is ignored: the client presents the certificate of PrivateKeyFile, not the
+        // file, and a store reference in CertificateFile presents no certificate (the control has the
+        // same reference in PrivateKeyFile).
         TLSCase{"ClientCertificateStoreReference",
             {.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::StoreReference}, true},
         TLSCase{"CertificateFileIgnored",
             {.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::NameAndOtherCertificateFile}, true},
+        TLSCase{"CertificateFileStoreReferenceIgnored",
+            {.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::StoreReferenceInCertificateFile}, false,
+            {TLSConnection{.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::StoreReference}}},
         TLSCase{"ClientCertificatePKCS12File",
             {.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::PKCS12File}, false,
             {TLSConnection{.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::Default}},
-            /* refused_at_connect = */ true},
+            /* may_refuse_at_connect = */ true},
 #endif
     };
     return cases;

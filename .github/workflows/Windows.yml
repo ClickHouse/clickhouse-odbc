@@ -335,6 +335,7 @@ jobs:
         # certificate in CurrentUser\MY. Both are removed again after the tests, also when a step fails.
         $ca = $null
         $client = $null
+        $cleanupErrors = @()
         $status = 1
         try {
           $ca = Import-Certificate -FilePath "$env:CH_ODBC_TLS_TEST_CERTS\ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
@@ -346,13 +347,17 @@ jobs:
           $status = $LASTEXITCODE
         }
         finally {
+          # Each removal runs also when the other fails, and a failed removal fails the step.
           if ($client) {
-            Remove-Item -Path "Cert:\CurrentUser\My\$($client.Thumbprint)" -DeleteKey -ErrorAction Continue
+            Remove-Item -Path "Cert:\CurrentUser\My\$($client.Thumbprint)" -DeleteKey `
+              -ErrorAction Continue -ErrorVariable +cleanupErrors
           }
           if ($ca) {
-            Remove-Item -Path "Cert:\LocalMachine\Root\$($ca.Thumbprint)" -ErrorAction Continue
+            Remove-Item -Path "Cert:\LocalMachine\Root\$($ca.Thumbprint)" `
+              -ErrorAction Continue -ErrorVariable +cleanupErrors
           }
         }
+        if ($cleanupErrors -and $status -eq 0) { $status = 1 }
         exit $status
 
     - name: Drop Test Database
