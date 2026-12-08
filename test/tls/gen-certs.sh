@@ -10,6 +10,10 @@
 # certificate can be signed with them. The server keys are readable by everyone, so that the
 # server in the container can read them. The script replaces only the files that it writes.
 #
+# The case SystemStore needs ca.crt in the system certificate store. Because the server keys are
+# readable by everyone, add it only on a machine that only you use, and remove it after the
+# tests, as the TLS step of .github/workflows/Linux.yml does.
+#
 #   ca.crt                         the test CA
 #   server.crt, server.key         signed by the test CA, for localhost and 127.0.0.1
 #   ip-only.crt, ip-only.key       signed by the test CA, for 127.0.0.1 only

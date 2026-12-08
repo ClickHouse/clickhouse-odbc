@@ -100,31 +100,3 @@ Verified with PyCharm 2024.1 and Python 3.12.
 * Install all dependencies from the `requirements.txt` file
 
 Now, you should be able to run the tests from the PyCharm itself.
-
-## C++ TLS integration tests
-
-The TLS integration tests (`driver/test/tls_it.cpp`) check certificate verification, `SSLMode`, `CALocation`, the default CA store and the client certificate against a local server with test certificates. The CI runs them on Linux; they are not available on Windows. They are built only with `-DCH_ODBC_TEST_TLS=ON`:
-
-```sh
-test/tls/gen-certs.sh   # new test certificates in test/tls/certs; run it before the server starts
-docker compose -f test/docker-compose.yml -f test/docker-compose.tls.yml up -d
-cmake -S . -B build -DBUILD_TESTING=YES -DCH_ODBC_TEST_TLS=ON <other options>
-cmake --build build
-
-export CH_ODBC_TLS_TEST_URL_TEST_CA=https://localhost:8443
-export CH_ODBC_TLS_TEST_URL_OTHER_CA=https://localhost:8444
-export CH_ODBC_TLS_TEST_URL_WRONG_HOST=https://localhost:8445
-export CH_ODBC_TLS_TEST_URL_CLIENT_CERTIFICATE=https://localhost:8446
-export CH_ODBC_TLS_TEST_CERTS=$PWD/test/tls/certs
-cd build && ctest --output-on-failure -L tls -E SystemStore
-```
-
-Each test case is a ctest entry of its own (label `tls`). The certificates are valid for one day: run `gen-certs.sh` again, then restart the server, so that it reads the new certificates.
-
-The case `SystemStore` also needs `test/tls/certs/ca.crt` in the system certificate store. The server keys of `test/tls/certs` are readable by all users, so add the test CA only on a machine that only you use, and remove it after the run (the CI does the same). On Debian and Ubuntu, in `build`:
-
-```sh
-sudo cp "$CH_ODBC_TLS_TEST_CERTS/ca.crt" /usr/local/share/ca-certificates/clickhouse-odbc-test-ca.crt && sudo update-ca-certificates
-ctest --output-on-failure -L tls -R SystemStore
-sudo rm /usr/local/share/ca-certificates/clickhouse-odbc-test-ca.crt && sudo update-ca-certificates --fresh
-```
