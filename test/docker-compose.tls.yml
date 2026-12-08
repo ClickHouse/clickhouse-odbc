@@ -1,0 +1,16 @@
+# Adds the TLS endpoints of the TLS integration tests to the server of docker-compose.yml:
+#
+#   test/tls/gen-certs.sh
+#   docker compose -f test/docker-compose.yml -f test/docker-compose.tls.yml up -d
+#
+# The endpoints are described in tls/server-config.xml.
+services:
+    clickhouse:
+        ports:
+            - '8443:8443'
+            - '8444:8444'
+            - '8445:8445'
+            - '8446:8446'
+        volumes:
+            - './tls/server-config.xml:/etc/clickhouse-server/config.d/tls.xml:z'
+            - './tls/certs:/etc/clickhouse-server/certs:z'
