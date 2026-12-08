@@ -62,6 +62,9 @@ public:
 
     void connect(const std::string & connection_string);
 
+    // Restore the connection attributes that SQLSetConnectAttr changes to their values at the connect.
+    void resetConnectionAttributes();
+
     // Return a Base64 encoded string of "user:password".
     std::string buildCredentialsString() const;
 
@@ -100,6 +103,9 @@ private:
     void verifyConnection();
 
 private:
+    // The database after the connect: SQL_ATTR_CURRENT_CATALOG changes `database`.
+    std::string database_at_connect;
+
     std::unordered_map<SQLHANDLE, std::shared_ptr<Descriptor>> descriptors;
     std::unordered_map<SQLHANDLE, std::shared_ptr<Statement>> statements;
 };

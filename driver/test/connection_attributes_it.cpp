@@ -195,6 +195,122 @@ INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, MetadataIdTest,
     }
 );
 
+#if defined(SQL_ATTR_RESET_CONNECTION)
+
+/***********************************************************************************************************************
+ * SQL_ATTR_RESET_CONNECTION (ODBC 3.8)
+ ***********************************************************************************************************************
+ * 1. "SQL_ATTR_RESET_CONNECTION will be set just before the Driver Manager puts a connection in the connection pool,
+ *    allowing the driver to reset the other connection attributes to their default values." The next user of the
+ *    pooled connection gets the attributes of a new connection.
+ * 2. "SQL_RESET_CONNECTION_YES is the only valid value for this attribute."
+ * 3. "SQL_ATTR_RESET_CONNECTION is only used in communication between the Driver Manager and a driver. An application
+ *    cannot set this attribute directly." unixODBC passes the call of an application to the driver, so the tests set
+ *    it as the Driver Manager does. If the Windows Driver Manager rejects the call itself, the tests are skipped there.
+ **********************************************************************************************************************/
+class ResetConnectionTest
+    : public ConnectionAttributesTest
+{
+protected:
+    SQLRETURN resetConnection(SQLUINTEGER value)
+    {
+        return SQLSetConnectAttr(
+            hdbc, SQL_ATTR_RESET_CONNECTION, reinterpret_cast<SQLPOINTER>(static_cast<std::uintptr_t>(value)), SQL_IS_UINTEGER);
+    }
+
+    // True if the Windows Driver Manager rejected SQL_ATTR_RESET_CONNECTION itself, without a call to the driver.
+    bool rejectedByDriverManager([[maybe_unused]] SQLRETURN rc)
+    {
+#if defined(_win_)
+        return rc == SQL_ERROR
+            && extract_diagnostics(hdbc, SQL_HANDLE_DBC).find("Driver Manager") != std::string::npos;
+#else
+        return false;
+#endif
+    }
+
+    void setCurrentCatalog(const std::string & catalog)
+    {
+        auto value = fromUTF8<PTChar>(catalog);
+        ODBC_CALL_ON_DBC_THROW(hdbc, SQLSetConnectAttr(
+            hdbc, SQL_ATTR_CURRENT_CATALOG, value.data(), static_cast<SQLINTEGER>(value.size() * sizeof(PTChar))));
+    }
+
+    void reconnect(const std::string & connection_string)
+    {
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLFreeHandle(SQL_HANDLE_STMT, hstmt));
+        hstmt = nullptr;
+        ODBC_CALL_ON_DBC_THROW(hdbc, SQLDisconnect(hdbc));
+        connect(connection_string);
+    }
+
+    // Changes the attributes as a user of the connection can, resets the connection, and checks that the attributes
+    // and the database of the queries are those of the connect again.
+    void changeResetAndCheck()
+    {
+        SQLINTEGER length = 0;
+        const auto connect_catalog = getCurrentCatalog(length);
+        const auto connect_database = singleStringQuery("SELECT currentDatabase()");
+        ASSERT_TRUE(connect_database.has_value());
+        const std::string other_catalog = (connect_catalog == "default" ? "system" : "default");
+
+        ODBC_CALL_ON_DBC_THROW(hdbc, setUIntegerAttr(SQL_ATTR_METADATA_ID, SQL_TRUE));
+        setCurrentCatalog(other_catalog);
+        ASSERT_EQ(getUIntegerAttr(SQL_ATTR_METADATA_ID), static_cast<SQLUINTEGER>(SQL_TRUE));
+        ASSERT_EQ(getCurrentCatalog(length), other_catalog);
+
+        const auto rc = resetConnection(SQL_RESET_CONNECTION_YES);
+        if (rejectedByDriverManager(rc))
+            GTEST_SKIP() << "The Driver Manager does not pass SQL_ATTR_RESET_CONNECTION to the driver";
+        ASSERT_EQ(rc, SQL_SUCCESS) << extract_diagnostics(hdbc, SQL_HANDLE_DBC);
+
+        EXPECT_EQ(getUIntegerAttr(SQL_ATTR_METADATA_ID), static_cast<SQLUINTEGER>(SQL_FALSE));
+        EXPECT_EQ(getCurrentCatalog(length), connect_catalog);
+        EXPECT_EQ(singleStringQuery("SELECT currentDatabase()"), connect_database);
+    }
+};
+
+TEST_F(ResetConnectionTest, RestoresTheAttributesOfTheConnect)
+{
+    changeResetAndCheck();
+}
+
+// The catalog after the reset is the Database of the connection string, not the default database of the server.
+TEST_F(ResetConnectionTest, RestoresTheDatabaseOfTheConnectionString)
+{
+    reconnect("DSN=" + TestEnvironment::getInstance().getDSN() + ";Database=system");
+    changeResetAndCheck();
+}
+
+TEST_F(ResetConnectionTest, AttributesSetAfterTheResetApply)
+{
+    const auto rc = resetConnection(SQL_RESET_CONNECTION_YES);
+    if (rejectedByDriverManager(rc))
+        GTEST_SKIP() << "The Driver Manager does not pass SQL_ATTR_RESET_CONNECTION to the driver";
+    ASSERT_EQ(rc, SQL_SUCCESS) << extract_diagnostics(hdbc, SQL_HANDLE_DBC);
+
+    ODBC_CALL_ON_DBC_THROW(hdbc, setUIntegerAttr(SQL_ATTR_METADATA_ID, SQL_TRUE));
+    setCurrentCatalog("system");
+
+    SQLINTEGER length = 0;
+    EXPECT_EQ(getUIntegerAttr(SQL_ATTR_METADATA_ID), static_cast<SQLUINTEGER>(SQL_TRUE));
+    EXPECT_EQ(getCurrentCatalog(length), "system");
+}
+
+TEST_F(ResetConnectionTest, OnlyYesIsValid)
+{
+    ODBC_CALL_ON_DBC_THROW(hdbc, setUIntegerAttr(SQL_ATTR_METADATA_ID, SQL_TRUE));
+
+    const auto rc = resetConnection(SQL_RESET_CONNECTION_YES + 1);
+    if (rejectedByDriverManager(rc))
+        GTEST_SKIP() << "The Driver Manager does not pass SQL_ATTR_RESET_CONNECTION to the driver";
+    ASSERT_EQ(rc, SQL_ERROR);
+    EXPECT_EQ(getSqlState(SQL_HANDLE_DBC, hdbc), "HY024");
+    EXPECT_EQ(getUIntegerAttr(SQL_ATTR_METADATA_ID), static_cast<SQLUINTEGER>(SQL_TRUE));
+}
+
+#endif
+
 /***********************************************************************************************************************
  * Transactions. SQLGetInfo(SQL_TXN_CAPABLE) is SQL_TC_NONE: ClickHouse has no transactions over this driver.
  * 1. "Drivers or data sources that do not support transactions ... are effectively always in autocommit mode."
