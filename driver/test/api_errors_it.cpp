@@ -74,7 +74,7 @@ struct ServerErrorCase {
 };
 
 // gtest prints the parameters of each test; without this it prints their bytes.
-void PrintTo(const ServerErrorCase & param, std::ostream * os) {
+inline void PrintTo(const ServerErrorCase & param, std::ostream * os) {
     *os << param.name;
 }
 
