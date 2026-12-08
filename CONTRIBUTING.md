@@ -103,7 +103,7 @@ Now, you should be able to run the tests from the PyCharm itself.
 
 ## C++ TLS integration tests
 
-The TLS integration tests (`driver/test/tls_it.cpp`) check certificate verification, `SSLMode`, `CALocation`, the default CA store and the client certificate against a local server with test certificates. They need unixODBC and the bundled OpenSSL (Linux and macOS), and are built only with `-DCH_ODBC_TEST_TLS=ON`:
+The TLS integration tests (`driver/test/tls_it.cpp`) check certificate verification, `SSLMode`, `CALocation`, the default CA store and the client certificate against a local server with test certificates. The CI runs them on Linux; they are not available on Windows. They are built only with `-DCH_ODBC_TEST_TLS=ON`:
 
 ```sh
 test/tls/gen-certs.sh   # new test certificates in test/tls/certs; run it before the server starts
@@ -119,7 +119,7 @@ export CH_ODBC_TLS_TEST_CERTS=$PWD/test/tls/certs
 cd build && ctest --output-on-failure -L tls -E SystemStore
 ```
 
-Each test case is a ctest entry of its own (label `tls`). After `gen-certs.sh` runs again, restart the server, so that it reads the new certificates.
+Each test case is a ctest entry of its own (label `tls`). The certificates are valid for one day: run `gen-certs.sh` again, then restart the server, so that it reads the new certificates.
 
 The case `SystemStore` also needs `test/tls/certs/ca.crt` in the system certificate store. The server keys of `test/tls/certs` are readable by all users, so add the test CA only on a machine that only you use, and remove it after the run (the CI does the same). On Debian and Ubuntu, in `build`:
 

@@ -1,7 +1,7 @@
 // TLS integration tests: certificate verification, SSLMode, CALocation, the default CA store and
 // the client certificate.
 //
-// They are built only with -DCH_ODBC_TEST_TLS=ON (Linux and macOS: `Driver=<library path>` and
+// They are built only with -DCH_ODBC_TEST_TLS=ON (not on Windows: `Driver=<library path>` and
 // CALocation need unixODBC and OpenSSL), and need the TLS endpoints of test/docker-compose.tls.yml
 // (see test/tls/server-config.xml) and the certificates of test/tls/gen-certs.sh. The environment
 // variables (all required; the URLs are https://<host>:<port>):
@@ -15,8 +15,8 @@
 //
 // The case SystemStore also needs ca.crt in the system certificate store: with no CALocation, the
 // bundled curl uses the default store of the bundled OpenSSL (CURL_CA_FALLBACK, OPENSSLDIR=/etc/ssl).
-// No other case depends on the system store: the cases that need a trusted CA use the other CA,
-// which is never in the system store.
+// No other case depends on the system store: the CALocation cases use the other CA, which is never
+// in the system store, and the other cases name ca.crt in CALocation, which replaces the store.
 //
 // Each case is a ctest entry of its own, so that each case runs in its own process, and TLS state
 // in the process cannot change the result of another case (as in #595).
@@ -32,6 +32,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #ifndef CH_ODBC_TLS_TEST_DRIVER
 #    error "CH_ODBC_TLS_TEST_DRIVER must be the path of the driver library"
@@ -91,9 +92,9 @@ struct TLSCase {
     std::string name;
     TLSConnection connection;
     bool connects; // false: the connection is refused, and the query does not reach the server
-    // For a refused case: the same endpoint with the reason for the refusal removed. It must connect,
-    // in the same process, so that the refusal has only that reason.
-    std::optional<TLSConnection> control = std::nullopt;
+    // For a refused case: connections that differ from it in one point each, and must connect, in the
+    // same process, so that the refusal has only the reason that the case tests.
+    std::vector<TLSConnection> controls = {};
 };
 
 void PrintTo(const TLSCase & test_case, std::ostream * os) {
@@ -213,10 +214,10 @@ TEST_P(TLSTest, Query) {
     const auto marker = "tls_it_case_" + id;
     const auto control_marker = "tls_it_control_" + id;
 
-    if (test_case.control) {
-        connect(connectionString(*test_case.control));
+    for (const auto & control : test_case.controls) {
+        connect(connectionString(control));
         ASSERT_EQ(singleStringQuery("SELECT '" + control_marker + "'").value_or("<no rows>"), control_marker)
-            << "The control connection does not work";
+            << "A control connection does not work";
         disconnect();
     }
 
@@ -248,8 +249,9 @@ TEST_P(TLSTest, Query) {
     connect(connectionString({.endpoint = Endpoint::TestCA, .ca = CA::TestCA}));
     execute("SYSTEM FLUSH LOGS");
 
-    if (test_case.control)
-        EXPECT_NE(queriesInLog("tls_it_control_", id), "0") << "The query of the control connection is not in system.query_log";
+    if (!test_case.controls.empty()) {
+        EXPECT_NE(queriesInLog("tls_it_control_", id), "0") << "The queries of the control connections are not in system.query_log";
+    }
 
     if (!refused_at_connect) {
         if (test_case.connects)
@@ -278,19 +280,19 @@ INSTANTIATE_TEST_SUITE_P(
         // A certificate of a CA that is not trusted. The control trusts that CA.
         TLSCase{"UntrustedCA",
             {.endpoint = Endpoint::OtherCA, .ca = CA::TestCA}, false,
-            TLSConnection{.endpoint = Endpoint::OtherCA, .ca = CA::OtherCAFile}},
+            {TLSConnection{.endpoint = Endpoint::OtherCA, .ca = CA::OtherCAFile}}},
         TLSCase{"UntrustedCANoCALocation",
             {.endpoint = Endpoint::OtherCA}, false,
-            TLSConnection{.endpoint = Endpoint::OtherCA, .ca = CA::OtherCAFile}},
+            {TLSConnection{.endpoint = Endpoint::OtherCA, .ca = CA::OtherCAFile}}},
         TLSCase{"UntrustedCAPrefer",
             {.endpoint = Endpoint::OtherCA, .ssl_mode = "prefer", .ca = CA::TestCA}, false,
-            TLSConnection{.endpoint = Endpoint::OtherCA, .ssl_mode = "prefer", .ca = CA::OtherCAFile}},
+            {TLSConnection{.endpoint = Endpoint::OtherCA, .ssl_mode = "prefer", .ca = CA::OtherCAFile}}},
         TLSCase{"UntrustedCARequire",
             {.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::TestCA}, false,
-            TLSConnection{.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::OtherCAFile}},
+            {TLSConnection{.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::OtherCAFile}}},
         TLSCase{"UntrustedCAVerifyConnectionEarly",
             {.endpoint = Endpoint::OtherCA, .ca = CA::TestCA, .verify_early = true}, false,
-            TLSConnection{.endpoint = Endpoint::OtherCA, .ca = CA::OtherCAFile, .verify_early = true}},
+            {TLSConnection{.endpoint = Endpoint::OtherCA, .ca = CA::OtherCAFile, .verify_early = true}}},
         TLSCase{"UntrustedCAAllow",
             {.endpoint = Endpoint::OtherCA, .ssl_mode = "allow"}, true},
 
@@ -298,12 +300,22 @@ INSTANTIATE_TEST_SUITE_P(
         // https. The control connects only with TLS.
         TLSCase{"UntrustedCAServerAndPort",
             {.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::TestCA, .server_and_port = true}, false,
-            TLSConnection{.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::OtherCAFile, .server_and_port = true}},
+            {TLSConnection{.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::OtherCAFile, .server_and_port = true}}},
 
-        // A certificate for another host name. The control uses the name in the certificate.
+        // A certificate for another host name. The controls use the name in the certificate (the chain is
+        // trusted), and the same name with SSLMode=allow (the name reaches the endpoint).
         TLSCase{"HostNameMismatch",
             {.endpoint = Endpoint::WrongHost, .ca = CA::TestCA}, false,
-            TLSConnection{.endpoint = Endpoint::WrongHostControl, .ca = CA::TestCA}},
+            {TLSConnection{.endpoint = Endpoint::WrongHostControl, .ca = CA::TestCA},
+             TLSConnection{.endpoint = Endpoint::WrongHost, .ssl_mode = "allow"}}},
+        TLSCase{"HostNameMismatchPrefer",
+            {.endpoint = Endpoint::WrongHost, .ssl_mode = "prefer", .ca = CA::TestCA}, false,
+            {TLSConnection{.endpoint = Endpoint::WrongHostControl, .ssl_mode = "prefer", .ca = CA::TestCA},
+             TLSConnection{.endpoint = Endpoint::WrongHost, .ssl_mode = "allow"}}},
+        TLSCase{"HostNameMismatchRequire",
+            {.endpoint = Endpoint::WrongHost, .ssl_mode = "require", .ca = CA::TestCA}, false,
+            {TLSConnection{.endpoint = Endpoint::WrongHostControl, .ssl_mode = "require", .ca = CA::TestCA},
+             TLSConnection{.endpoint = Endpoint::WrongHost, .ssl_mode = "allow"}}},
         TLSCase{"HostNameMismatchAllow",
             {.endpoint = Endpoint::WrongHost, .ssl_mode = "allow"}, true},
 
@@ -312,7 +324,7 @@ INSTANTIATE_TEST_SUITE_P(
             {.endpoint = Endpoint::ClientCertificate, .ca = CA::TestCA, .client_certificate = true}, true},
         TLSCase{"NoClientCertificate",
             {.endpoint = Endpoint::ClientCertificate, .ca = CA::TestCA}, false,
-            TLSConnection{.endpoint = Endpoint::ClientCertificate, .ca = CA::TestCA, .client_certificate = true}}
+            {TLSConnection{.endpoint = Endpoint::ClientCertificate, .ca = CA::TestCA, .client_certificate = true}}}
     ),
     [] (const auto & param_info) {
         return param_info.param.name;

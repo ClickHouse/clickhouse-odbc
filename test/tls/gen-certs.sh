@@ -26,13 +26,17 @@ days=1
 files=(ca.crt ca.key server.crt server.key ip-only.crt ip-only.key client.crt client.key
        other-ca.crt other-ca.key other-server.crt other-server.key)
 
-mkdir -p "$out"
+if [[ ! -e "$out" ]]; then
+    mkdir -p "$out"
+    chmod 755 "$out"  # the server in the container reads the files
+fi
 if [[ ! -w "$out" ]]; then
-    echo "$out is not writable (a server that started before this script can create it as root)" >&2
+    echo "$out is not writable. A server that started before this script creates it as root:" \
+         "stop the server, remove the directory, and run this script again." >&2
     exit 1
 fi
 cd "$out"
-rm -f "${files[@]}" ./*.csr
+rm -f "${files[@]}"
 rm -rf other-ca-dir
 
 # Runs a command, and shows its output only when it fails (openssl writes progress to stderr).
@@ -77,8 +81,9 @@ mkdir other-ca-dir
 cp other-ca.crt other-ca-dir/
 openssl rehash other-ca-dir
 
-chmod 755 . other-ca-dir
-chmod 644 ./*.crt ./*.key
+chmod 755 other-ca-dir
+chmod 644 ca.crt server.crt server.key ip-only.crt ip-only.key client.crt other-ca.crt \
+    other-server.crt other-server.key
 chmod 600 client.key  # read by the tests only
 
 echo "TLS test certificates written to $out"
