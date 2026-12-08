@@ -5,6 +5,7 @@
 
 #include <cwchar>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -131,6 +132,12 @@ INSTANTIATE_TEST_SUITE_P(IllFormed, DecodeUTF8,
         { "F09F9861", { FFFD, 'a' } },
         { "E282C3A9", { FFFD, 0xE9 } },
         { "F09FC3A9", { FFFD, 0xE9 } },
+        { "C2C0", { FFFD, FFFD } },
+        { "C27F", { FFFD, 0x7F } },
+        { "E0C0", { FFFD, FFFD } },
+        { "ED7F", { FFFD, 0x7F } },
+        { "F0C0", { FFFD, FFFD } },
+        { "F47F", { FFFD, 0x7F } },
         { "E282C0", { FFFD, FFFD } },
         { "E2827F", { FFFD, 0x7F } },
         { "F09080C0", { FFFD, FFFD } },
@@ -254,6 +261,13 @@ INSTANTIATE_TEST_SUITE_P(All, EncodeUTF32,
 TEST(UTFConvert, WideToUTF8) {
     const std::wstring src = L"a\u00E9\u6F22\U0001F600";
     EXPECT_EQ(utf::wideToUTF8(src.data(), src.size()), fromHex("61C3A9E6BCA2F09F9880"));
+}
+
+// A view that ends inside a sequence: the bytes after the view are not read.
+TEST(UTFConvert, IncompleteSequenceAtEndOfView) {
+    const std::string_view euro_sign_prefix("\xE2\x82\xAC", 2);
+    EXPECT_EQ(utf::utf8ToUTF32(euro_sign_prefix), std::u32string{ FFFD });
+    EXPECT_EQ(utf::utf8ToUTF16(euro_sign_prefix), std::u16string{ u'\xFFFD' });
 }
 
 // The UTF-8 encoder writes into a 1 KiB block and appends each full block to the result. A code point of each
