@@ -186,8 +186,9 @@ INSTANTIATE_TEST_SUITE_P(
     )
 );
 
-// A number from 1 to the number of parameters is not an invalid descriptor index. (The values that SQLDescribeParam
-// returns are not checked here.)
+// A number from 1 to the number of parameters is not an invalid descriptor index. The values that SQLDescribeParam
+// returns are not checked here, and another error than 07009 is accepted: the driver returns SQL_UNKNOWN_TYPE for an
+// unbound parameter (#621), and a fix can also report the function as not supported (IM001).
 TEST_F(DescriptorTest, DescribeParamAcceptsEveryParameterNumber) {
     prepare(hstmt, "SELECT number FROM system.numbers WHERE number = ? OR number = ?");
 
