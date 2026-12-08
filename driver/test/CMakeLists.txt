@@ -199,6 +199,69 @@ function (declare_odbc_test_targets libname UNICODE)
 
     add_test (NAME ${networking-it-target} COMMAND ${networking-it-target})
 
+    ################################## TLS Tests ###################################
+
+    # They need the TLS test server of test/docker-compose.tls.yml, see tls_it.cpp. Each case is a
+    # ctest entry of its own, with the label `tls`.
+    if (CH_ODBC_TEST_TLS)
+        set(tls-it-target ${libname}-tls-it)
+        add_executable(${tls-it-target}
+            gtest_main.cpp
+            gtest_env.h
+            gtest_env.cpp
+            common_utils.h
+            client_utils.h
+            client_test_base.h
+            tls_it.cpp
+        )
+
+        if (CH_ODBC_ENABLE_CODE_COVERAGE)
+            target_compile_options(${tls-it-target} PRIVATE -fprofile-instr-generate -fcoverage-mapping -fno-use-cxa-atexit)
+            target_link_options(${tls-it-target} PRIVATE -fprofile-instr-generate -fcoverage-mapping -fno-use-cxa-atexit)
+        endif()
+
+        target_link_libraries (${tls-it-target}
+            PRIVATE Poco::Foundation
+            PRIVATE gtest
+            PRIVATE gmock
+            PRIVATE Threads::Threads
+            PRIVATE ${libname}-impl
+        )
+
+        if (OS_LINUX OR OS_DARWIN)
+            target_link_libraries (${tls-it-target} PRIVATE ch_contrib::unixodbc)
+        else()
+            target_link_libraries (${tls-it-target} PRIVATE ODBC::App)
+        endif()
+
+        if (CH_ODBC_USE_ICU)
+            target_link_libraries (${tls-it-target} PUBLIC ch_contrib::icu)
+        endif ()
+
+        target_include_directories (${tls-it-target}
+            PRIVATE ${PROJECT_BINARY_DIR}
+            PRIVATE ${PROJECT_SOURCE_DIR}
+        )
+
+        # The tests connect with `Driver=<path of the driver library>`, with no DSN.
+        target_compile_definitions (${tls-it-target} PRIVATE CH_ODBC_TLS_TEST_DRIVER="$<TARGET_FILE:${libname}>")
+        add_dependencies (${tls-it-target} ${libname})
+
+        if (UNICODE)
+            target_compile_definitions (${tls-it-target}
+                PUBLIC UNICODE
+                PUBLIC _UNICODE
+            )
+        endif ()
+
+        gtest_discover_tests (${tls-it-target}
+            TEST_PREFIX "${tls-it-target}."
+            DISCOVERY_MODE PRE_TEST
+            NO_PRETTY_VALUES
+            PROPERTIES LABELS tls
+        )
+    endif ()
+
     ################################################################################
 
     if (TARGET nanodbc
