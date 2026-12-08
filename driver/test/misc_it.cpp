@@ -28,6 +28,14 @@ TEST_F(MiscellaneousTest, GetDatabaseVersion) {
     ASSERT_EQ(param_version, query_version);
 }
 
+#if defined(SQL_DRIVER_AWARE_POOLING_NOT_CAPABLE)
+TEST_F(MiscellaneousTest, DriverAwarePoolingNotCapable) {
+    SQLUINTEGER value = SQL_DRIVER_AWARE_POOLING_CAPABLE;
+    ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(hdbc, SQL_DRIVER_AWARE_POOLING_SUPPORTED, &value, sizeof(value), nullptr));
+    ASSERT_EQ(value, SQL_DRIVER_AWARE_POOLING_NOT_CAPABLE);
+}
+#endif
+
 TEST_F(MiscellaneousTest, RowArraySizeAttribute) {
     SQLRETURN rc = SQL_SUCCESS;
     SQLULEN size = 0;
