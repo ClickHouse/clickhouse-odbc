@@ -175,6 +175,21 @@ TEST_P(DescribeParamIndexTest, InvalidParameterNumber) {
     EXPECT_EQ(firstSqlState(SQL_HANDLE_STMT, hstmt), "07009");
 }
 
+// Every number from 1 to the number of parameters is valid. (The values that SQLDescribeParam returns are not checked
+// here.)
+TEST_F(DescriptorTest, DescribeParamAcceptsEveryParameterNumber) {
+    prepare(hstmt, "SELECT ?, ?");
+
+    for (SQLUSMALLINT parameter_number : {1, 2}) {
+        SQLSMALLINT data_type = 0;
+        SQLULEN parameter_size = 0;
+        SQLSMALLINT decimal_digits = 0;
+        SQLSMALLINT nullable = 0;
+        EXPECT_EQ(SQLDescribeParam(hstmt, parameter_number, &data_type, &parameter_size, &decimal_digits, &nullable), SQL_SUCCESS)
+            << parameter_number << ": " << extract_diagnostics(hstmt, SQL_HANDLE_STMT);
+    }
+}
+
 INSTANTIATE_TEST_SUITE_P(
     DescriptorTest,
     DescribeParamIndexTest,
@@ -572,11 +587,12 @@ TEST_F(DescriptorTest, SettingTypeSetsDefaultsAndUnbinds) {
 TEST_F(DescriptorTest, SetDescRecBindsColumns) {
     auto ard = statementDescriptor(hstmt, SQL_ATTR_APP_ROW_DESC);
 
+    // The buffers start with the values of a NULL row, so that a buffer that the fetch does not write fails the test.
     SQLINTEGER int_value = 0;
-    SQLLEN int_len = 0;
-    SQLLEN int_ind = 0;
+    SQLLEN int_len = SQL_NULL_DATA;
+    SQLLEN int_ind = SQL_NULL_DATA;
     SQLCHAR str_value[16] = {};
-    SQLLEN str_len = 0;
+    SQLLEN str_len = SQL_NULL_DATA;
 
     ODBC_CALL_ON_DESC_THROW(ard, SQLSetDescRec(ard, 1, SQL_C_SLONG, 0, sizeof(int_value), 0, 0, &int_value, &int_len, &int_ind));
     ODBC_CALL_ON_DESC_THROW(ard, SQLSetDescRec(ard, 2, SQL_C_CHAR, 0, sizeof(str_value), 0, 0, str_value, &str_len, &str_len));
@@ -742,11 +758,17 @@ TEST_F(DescriptorTest, ExplicitArdIsUsedForFetch) {
     STMT_OK(SQLFetch(hstmt));
     EXPECT_EQ(value, 5);
 
+    // The second statement uses the same descriptor, not a copy: a binding made through the first statement after the
+    // association is used by the second one.
     auto other = allocStatement();
     ODBC_CALL_ON_STMT_THROW(other, SQLSetStmtAttr(other, SQL_ATTR_APP_ROW_DESC, desc, SQL_IS_POINTER));
+    SQLINTEGER other_value = 0;
+    SQLLEN other_ind = 0;
+    STMT_OK(SQLBindCol(hstmt, 1, SQL_C_SLONG, &other_value, 0, &other_ind));
     execDirect(other, "SELECT toInt32(6)");
     ODBC_CALL_ON_STMT_THROW(other, SQLFetch(other));
-    EXPECT_EQ(value, 6);
+    EXPECT_EQ(other_value, 6);
+    EXPECT_EQ(value, 5);
 
     ODBC_CALL_ON_STMT_THROW(other, SQLFreeHandle(SQL_HANDLE_STMT, other));
     extra_statements.clear();
@@ -769,9 +791,10 @@ TEST_F(DescriptorTest, ExplicitApdIsUsedForExecute) {
     EXPECT_EQ(getDescField<SQLSMALLINT>(desc, 0, SQL_DESC_COUNT), 1);
     EXPECT_EQ(getDescField<SQLPOINTER>(desc, 1, SQL_DESC_DATA_PTR), &param);
 
+    SQLINTEGER result = 0;
+    SQLLEN result_ind = 0;
     auto select_param_plus_one = [&] (SQLHSTMT stmt) {
-        SQLINTEGER result = 0;
-        SQLLEN result_ind = 0;
+        result = 0;
         ODBC_CALL_ON_STMT_THROW(stmt, SQLBindCol(stmt, 1, SQL_C_SLONG, &result, 0, &result_ind));
         execDirect(stmt, "SELECT ? + 1");
         ODBC_CALL_ON_STMT_THROW(stmt, SQLFetch(stmt));
@@ -779,38 +802,41 @@ TEST_F(DescriptorTest, ExplicitApdIsUsedForExecute) {
     };
     EXPECT_EQ(select_param_plus_one(hstmt), 42);
 
+    // The second statement uses the same descriptor, not a copy: a binding made through the first statement after the
+    // association is used by the second one.
     auto other = allocStatement();
     ODBC_CALL_ON_STMT_THROW(other, SQLSetStmtAttr(other, SQL_ATTR_APP_PARAM_DESC, desc, SQL_IS_POINTER));
     auto other_ipd = statementDescriptor(other, SQL_ATTR_IMP_PARAM_DESC);
     setDescField(other_ipd, 1, SQL_DESC_CONCISE_TYPE, SQL_INTEGER);
     setDescField(other_ipd, 1, SQL_DESC_PARAMETER_TYPE, SQL_PARAM_INPUT);
-    param = 99;
+    SQLINTEGER other_param = 99;
+    SQLLEN other_param_ind = 0;
+    STMT_OK(SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &other_param, 0, &other_param_ind));
     EXPECT_EQ(select_param_plus_one(other), 100);
 }
 
 // SQLFreeHandle: when an explicitly allocated descriptor is freed, the statements that use it revert to their
-// implicitly allocated descriptors.
+// implicitly allocated descriptors, with the bindings that these have.
 TEST_F(DescriptorTest, FreeingExplicitArdRevertsToImplicitArd) {
     auto implicit_ard = statementDescriptor(hstmt, SQL_ATTR_APP_ROW_DESC);
+    SQLINTEGER implicit_value = -1;
+    SQLLEN implicit_ind = 0;
+    STMT_OK(SQLBindCol(hstmt, 1, SQL_C_SLONG, &implicit_value, 0, &implicit_ind));
+
     auto desc = allocDescriptor();
     STMT_OK(SQLSetStmtAttr(hstmt, SQL_ATTR_APP_ROW_DESC, desc, SQL_IS_POINTER));
-
-    SQLINTEGER explicit_value = 0;
+    SQLINTEGER explicit_value = -1;
     SQLLEN explicit_ind = 0;
     STMT_OK(SQLBindCol(hstmt, 1, SQL_C_SLONG, &explicit_value, 0, &explicit_ind));
 
     freeDescriptor(desc);
     EXPECT_EQ(statementDescriptor(hstmt, SQL_ATTR_APP_ROW_DESC), implicit_ard);
-
-    SQLINTEGER value = 0;
-    SQLLEN ind = 0;
-    STMT_OK(SQLBindCol(hstmt, 1, SQL_C_SLONG, &value, 0, &ind));
     EXPECT_EQ(getDescField<SQLSMALLINT>(implicit_ard, 0, SQL_DESC_COUNT), 1);
 
     execDirect(hstmt, "SELECT toInt32(9)");
     STMT_OK(SQLFetch(hstmt));
-    EXPECT_EQ(value, 9);
-    EXPECT_EQ(explicit_value, 0);
+    EXPECT_EQ(implicit_value, 9);
+    EXPECT_EQ(explicit_value, -1);
 }
 
 // SQLSTATE HY017: an implicitly allocated descriptor of another statement cannot be set as SQL_ATTR_APP_ROW_DESC or
