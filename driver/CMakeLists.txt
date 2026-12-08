@@ -57,6 +57,7 @@ add_library (${libname}-impl STATIC
     connection.cpp
     descriptor.cpp
     http_client.cpp
+    oauth.cpp
     diagnostics.cpp
     driver.cpp
     environment.cpp
@@ -96,6 +97,7 @@ add_library (${libname}-impl STATIC
     descriptor.h
     diagnostics.h
     http_client.h
+    oauth.h
     driver.h
     environment.h
     exception.h
