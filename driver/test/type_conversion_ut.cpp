@@ -183,4 +183,6 @@ TEST(NumericParameter, UsesScaleOfBoundValue) {
     EXPECT_EQ(convert(1239, 2, 2), "12.39");
     EXPECT_EQ(convert(1239, 2, 4), "12.39");
     EXPECT_EQ(convert(1239, 0, 2), "1239");
+    EXPECT_EQ(convert(12, -3, 0), "12000");
+    EXPECT_EQ(convert(0, -3, 0), "0");
 }
