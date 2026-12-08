@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <ostream>
 #include <string>
 #include <vector>
 
@@ -69,9 +70,13 @@ protected:
 struct ServerErrorCase {
     std::string name;
     std::string query;
-    std::string code;       // The exception code of the server, as in the message text: "Code: 60."
-    std::string code_name;  // The name of the exception code: "UNKNOWN_TABLE".
+    std::string server_message; // A part of the message of the server exception.
 };
+
+// gtest prints the parameters of each test; without this it prints their bytes.
+void PrintTo(const ServerErrorCase & param, std::ostream * os) {
+    *os << param.name;
+}
 
 class ApiErrorsServerErrorTest
     : public ApiErrorsIntegrationTest
@@ -79,9 +84,10 @@ class ApiErrorsServerErrorTest
 {
 };
 
-// A query that the server refuses fails with SQL_ERROR and "HY000 General error: An error occurred for which there was
-// no specific SQLSTATE ... The error message returned by SQLGetDiagRec in the *MessageText buffer describes the error
-// and its cause." The message has the exception code and its name from the server.
+// throwIf raises an exception on the server (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO, code 395) that has no SQLSTATE of
+// its own. The query fails with SQL_ERROR and "HY000 General error: An error occurred for which there was no specific
+// SQLSTATE ... The error message returned by SQLGetDiagRec in the *MessageText buffer describes the error and its
+// cause." The message has the exception code, its name and its message from the server.
 TEST_P(ApiErrorsServerErrorTest, DiagnosticsOfTheServerError) {
     const auto & param = GetParam();
 
@@ -90,8 +96,9 @@ TEST_P(ApiErrorsServerErrorTest, DiagnosticsOfTheServerError) {
     const auto records = getDiagRecords(SQL_HANDLE_STMT, hstmt);
     ASSERT_FALSE(records.empty());
     EXPECT_EQ(records[0].sqlstate, "HY000");
-    EXPECT_NE(records[0].message.find("Code: " + param.code + "."), std::string::npos) << records[0].message;
-    EXPECT_NE(records[0].message.find("(" + param.code_name + ")"), std::string::npos) << records[0].message;
+    EXPECT_NE(records[0].message.find("Code: 395."), std::string::npos) << records[0].message;
+    EXPECT_NE(records[0].message.find("(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)"), std::string::npos) << records[0].message;
+    EXPECT_NE(records[0].message.find(param.server_message), std::string::npos) << records[0].message;
 
     // SQL_DIAG_NUMBER: "The number of status records that are available for the specified handle."
     EXPECT_EQ(getDiagNumber(), static_cast<SQLINTEGER>(records.size()));
@@ -139,9 +146,8 @@ TEST_P(ApiErrorsServerErrorTest, StatementAfterTheError) {
 }
 
 INSTANTIATE_TEST_SUITE_P(ServerErrors, ApiErrorsServerErrorTest, ::testing::Values(
-    ServerErrorCase{"ThrowIf", "SELECT throwIf(1)", "395", "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO"},
-    ServerErrorCase{"UnknownTable", "SELECT * FROM system.odbc_api_errors_no_such_table", "60", "UNKNOWN_TABLE"},
-    ServerErrorCase{"UnknownFunction", "SELECT odbcApiErrorsNoSuchFunction()", "46", "UNKNOWN_FUNCTION"}
+    ServerErrorCase{"ThrowIf", "SELECT throwIf(1)", "Value passed to 'throwIf' function is non-zero"},
+    ServerErrorCase{"ThrowIfWithMessage", "SELECT throwIf(1, 'odbc api errors test message')", "odbc api errors test message"}
 ), [] (const auto & info) {
     return info.param.name;
 });

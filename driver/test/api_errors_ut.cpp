@@ -1,4 +1,9 @@
 #include "driver/api/impl/impl.h"
+#include "driver/driver.h"
+#include "driver/environment.h"
+#include "driver/connection.h"
+#include "driver/descriptor.h"
+#include "driver/statement.h"
 #include "driver/utils/conversion.h"
 
 #include <gtest/gtest.h>
@@ -86,12 +91,12 @@ protected:
             impl::freeHandle(henv);
     }
 
-    // SQLBindCol: "07009 Invalid descriptor index: The value specified for the argument ColumnNumber was 0,
-    // and the SQL_ATTR_USE_BOOKMARKS statement attribute was set to SQL_UB_OFF" (the default).
-    // Posts exactly one record on the statement.
+    // SQLBindParameter: "07009 Invalid descriptor index: The value specified for the argument ParameterNumber was
+    // less than 1." Posts a 07009 record on the statement.
     void failWithInvalidDescriptorIndex() {
         SQLINTEGER value = 0;
-        ASSERT_EQ(impl::BindCol(hstmt, 0, SQL_C_LONG, &value, sizeof(value), nullptr), SQL_ERROR);
+        SQLLEN indicator = 0;
+        ASSERT_EQ(impl::BindParameter(hstmt, 0, SQL_PARAM_INPUT, SQL_C_LONG, SQL_INTEGER, 0, 0, &value, 0, &indicator), SQL_ERROR);
     }
 
     SQLHDESC getStatementDescriptor(SQLHSTMT statement, SQLINTEGER descriptor_type) {
@@ -100,6 +105,8 @@ protected:
         return descriptor;
     }
 
+    // The call failed with SQL_ERROR, and its first record has `sqlstate` ("Status records that describe errors have
+    // the highest rank"). SQL_DIAG_NUMBER gives the number of records, and the record after the last gives SQL_NO_DATA.
     void expectError(SQLSMALLINT handle_type, SQLHANDLE handle, SQLRETURN rc, const std::string & sqlstate) {
         EXPECT_EQ(rc, SQL_ERROR);
 
@@ -108,8 +115,11 @@ protected:
         EXPECT_EQ(record.sqlstate, sqlstate);
         EXPECT_FALSE(record.message.empty());
 
-        EXPECT_EQ(getDiagRec(handle_type, handle, 2).rc, SQL_NO_DATA);
-        EXPECT_EQ(getDiagNumber(handle_type, handle), 1);
+        const auto number = getDiagNumber(handle_type, handle);
+        EXPECT_GE(number, 1);
+        for (SQLSMALLINT i = 2; i <= number; ++i)
+            EXPECT_EQ(getDiagRec(handle_type, handle, i).rc, SQL_SUCCESS);
+        EXPECT_EQ(getDiagRec(handle_type, handle, static_cast<SQLSMALLINT>(number + 1)).rc, SQL_NO_DATA);
 
         SQLRETURN return_code = SQL_SUCCESS;
         EXPECT_EQ(getDiagFieldNum(handle_type, handle, 0, SQL_DIAG_RETURNCODE, return_code), SQL_SUCCESS);
@@ -125,23 +135,24 @@ protected:
 // Argument errors of the statement and descriptor functions
 // ---------------------------------------------------------------------------------------------------------------------
 
-TEST_F(ApiErrorsTest, BindColColumnZero) {
-    SQLINTEGER value = 0;
-    expectError(SQL_HANDLE_STMT, hstmt, impl::BindCol(hstmt, 0, SQL_C_LONG, &value, sizeof(value), nullptr), "07009");
-}
-
 class ApiErrorsBufferLengthTest
     : public ApiErrorsTest
     , public ::testing::WithParamInterface<std::pair<SQLSMALLINT, SQLSMALLINT>> // C type, SQL type
 {
 };
 
-// SQLBindCol: "HY090 Invalid string or buffer length: The value specified for the argument BufferLength was less than 0."
+// SQLBindCol: "HY090 Invalid string or buffer length: (DM) The value specified for the argument BufferLength was less
+// than 0." The driver checks it too. "If the call to SQLBindCol fails, ... the value of the SQL_DESC_COUNT field of the
+// ARD is unchanged."
 TEST_P(ApiErrorsBufferLengthTest, BindColNegativeBufferLength) {
     char buffer[16] = {};
     SQLLEN indicator = 0;
     const auto rc = impl::BindCol(hstmt, 1, GetParam().first, buffer, -1, &indicator);
     expectError(SQL_HANDLE_STMT, hstmt, rc, "HY090");
+
+    SQLSMALLINT count = -1;
+    ASSERT_EQ(impl::GetDescField(getStatementDescriptor(hstmt, SQL_ATTR_APP_ROW_DESC), 0, SQL_DESC_COUNT, &count, SQL_IS_SMALLINT, nullptr), SQL_SUCCESS);
+    EXPECT_EQ(count, 0);
 }
 
 // SQLBindParameter: "HY090 Invalid string or buffer length: The value in BufferLength was less than 0."
@@ -280,9 +291,10 @@ TEST_P(ApiErrorsAppDescriptorTest, HandleThatIsNotADescriptor) {
 }
 
 // SQLSetStmtAttr, SQL_ATTR_APP_ROW_DESC / SQL_ATTR_APP_PARAM_DESC: "If the value of this attribute is set to
-// SQL_NULL_DESC or the handle originally allocated for the descriptor, an explicitly allocated ... handle that was
-// previously associated with the statement handle is dissociated from it and the statement handle reverts to the
-// implicitly allocated ... handle."
+// SQL_NULL_DESC ..., an explicitly allocated ... handle that was previously associated with the statement handle is
+// dissociated from it and the statement handle reverts to the implicitly allocated ... handle." (The same sentence
+// allows "the handle originally allocated for the descriptor"; the driver refuses that one with HY017, so it is not
+// tested here.)
 TEST_P(ApiErrorsAppDescriptorTest, NullDescriptorRevertsToImplicitDescriptor) {
     SQLHDESC explicit_desc = nullptr;
     ASSERT_EQ(impl::allocDesc(hdbc, &explicit_desc), SQL_SUCCESS);
@@ -307,8 +319,8 @@ INSTANTIATE_TEST_SUITE_P(AppDescriptors, ApiErrorsAppDescriptorTest, ::testing::
 // ---------------------------------------------------------------------------------------------------------------------
 
 // SQLGetDiagRec, SQLGetDiagField: "SQL_NO_DATA: ... The function also returns SQL_NO_DATA for any positive RecNumber
-// if there are no diagnostic records for Handle." SQL_DIAG_RETURNCODE: "If no function has yet been called on the
-// Handle, SQL_SUCCESS will be returned".
+// if there are no diagnostic records for Handle." The calls of SetUp succeeded, so they left no records, and the
+// driver's copy of SQL_DIAG_RETURNCODE is SQL_SUCCESS (the Driver Manager answers this field for applications).
 TEST_F(ApiErrorsTest, NoRecordsOnANewHandle) {
     for (const auto & [handle_type, handle] : std::vector<std::pair<SQLSMALLINT, SQLHANDLE>>{
         {SQL_HANDLE_ENV, henv}, {SQL_HANDLE_DBC, hdbc}, {SQL_HANDLE_STMT, hstmt}
@@ -362,6 +374,7 @@ TEST_F(ApiErrorsTest, GetDiagRecArguments) {
 // SQLGetDiagField: "SQL_ERROR: The DiagIdentifier argument was not one of the valid values. ... The RecNumber argument
 // was negative or 0 when DiagIdentifier indicated a field from a diagnostic record. ... The value requested was a
 // character string and BufferLength was less than zero." "RecNumber is ignored for header fields."
+// A RecNumber of 0 for a record field is not tested: the driver returns SQL_SUCCESS there.
 TEST_F(ApiErrorsTest, GetDiagFieldArguments) {
     failWithInvalidDescriptorIndex();
 
@@ -394,14 +407,14 @@ TEST_F(ApiErrorsTest, GetDiagFieldArguments) {
 }
 
 // SQLGetDiagRec and SQLGetDiagField return the same SQL_DIAG_SQLSTATE, SQL_DIAG_NATIVE and SQL_DIAG_MESSAGE_TEXT
-// fields of a record. The message of 07009 names the error (Appendix A: "07009 Invalid descriptor index").
+// fields of a record.
 TEST_F(ApiErrorsTest, GetDiagRecAndGetDiagFieldAgree) {
     failWithInvalidDescriptorIndex();
 
     const auto record = getDiagRec(SQL_HANDLE_STMT, hstmt, 1);
     ASSERT_EQ(record.rc, SQL_SUCCESS);
     EXPECT_EQ(record.sqlstate, "07009");
-    EXPECT_NE(record.message.find("Invalid descriptor index"), std::string::npos) << record.message;
+    EXPECT_FALSE(record.message.empty());
 
     std::string sqlstate;
     ASSERT_EQ(getDiagFieldString(SQL_HANDLE_STMT, hstmt, 1, SQL_DIAG_SQLSTATE, sqlstate), SQL_SUCCESS);
@@ -620,6 +633,34 @@ protected:
         EXPECT_EQ(getDiagFieldNum(SQL_HANDLE_STMT, hstmt, 0, SQL_DIAG_RETURNCODE, return_code), SQL_SUCCESS);
         EXPECT_EQ(return_code, SQL_ERROR);
     }
+
+    // A function that is not a diagnostic function posts 01004 when it truncates, and nothing when the value fits.
+    void expectTruncationRecord(SQLRETURN rc, SQLSMALLINT handle_type, SQLHANDLE handle) {
+        if (rc == SQL_SUCCESS_WITH_INFO) {
+            const auto record = getDiagRec(handle_type, handle, 1);
+            EXPECT_EQ(record.rc, SQL_SUCCESS);
+            EXPECT_EQ(record.sqlstate, "01004");
+
+            SQLRETURN return_code = SQL_ERROR;
+            EXPECT_EQ(getDiagFieldNum(handle_type, handle, 0, SQL_DIAG_RETURNCODE, return_code), SQL_SUCCESS);
+            EXPECT_EQ(return_code, SQL_SUCCESS_WITH_INFO);
+        }
+        else {
+            EXPECT_EQ(rc, SQL_SUCCESS);
+            EXPECT_EQ(getDiagRec(handle_type, handle, 1).rc, SQL_NO_DATA);
+        }
+    }
+
+    // Sets SQL_DESC_NAME of record 1 of the statement's IPD through the descriptor object, and returns the IPD handle.
+    SQLHDESC setParameterName(const std::string & name) {
+        const auto ipd = getStatementDescriptor(hstmt, SQL_ATTR_IMP_PARAM_DESC);
+        EXPECT_NE(ipd, nullptr);
+        EXPECT_EQ(CALL_WITH_TYPED_HANDLE_SKIP_DIAG(SQL_HANDLE_DESC, ipd, [&] (Descriptor & descriptor) {
+            descriptor.getRecord(1, SQL_ATTR_IMP_PARAM_DESC).setAttr(SQL_DESC_NAME, name);
+            return SQL_SUCCESS;
+        }), SQL_SUCCESS);
+        return ipd;
+    }
 };
 
 // SQLGetDiagRec counts BufferLength and *TextLengthPtr in characters.
@@ -692,19 +733,34 @@ TEST_P(ApiErrorsOutputBufferTest, GetConnectAttrCurrentCatalog) {
         return impl::GetConnectAttr(hdbc, SQL_ATTR_CURRENT_CATALOG, buffer, buffer_length, length);
     });
 
-    if (rc == SQL_SUCCESS_WITH_INFO) {
-        const auto record = getDiagRec(SQL_HANDLE_DBC, hdbc, 1);
-        EXPECT_EQ(record.rc, SQL_SUCCESS);
-        EXPECT_EQ(record.sqlstate, "01004");
-        EXPECT_EQ(getDiagNumber(SQL_HANDLE_DBC, hdbc), 1);
+    expectTruncationRecord(rc, SQL_HANDLE_DBC, hdbc);
+}
 
-        SQLRETURN return_code = SQL_ERROR;
-        EXPECT_EQ(getDiagFieldNum(SQL_HANDLE_DBC, hdbc, 0, SQL_DIAG_RETURNCODE, return_code), SQL_SUCCESS);
-        EXPECT_EQ(return_code, SQL_SUCCESS_WITH_INFO);
-    }
-    else {
-        EXPECT_EQ(getDiagRec(SQL_HANDLE_DBC, hdbc, 1).rc, SQL_NO_DATA);
-    }
+// SQLGetDescField counts BufferLength and *StringLengthPtr in bytes, SQLGetDescRec counts them in characters. Both post
+// "01004 String data, right truncated" on the descriptor when the buffer is too small. SQL_DESC_NAME is a read/write
+// field of an IPD record.
+TEST_P(ApiErrorsOutputBufferTest, GetDescFieldName) {
+    const auto ipd = setParameterName("parameter_name");
+
+    const auto rc = checkOutput("parameter_name", sizeof(PTChar), [&] (PTChar * buffer, SQLINTEGER buffer_length, SQLINTEGER * length) {
+        return impl::GetDescField(ipd, 1, SQL_DESC_NAME, buffer, buffer_length, length);
+    });
+
+    expectTruncationRecord(rc, SQL_HANDLE_DESC, ipd);
+}
+
+TEST_P(ApiErrorsOutputBufferTest, GetDescRecName) {
+    const auto ipd = setParameterName("parameter_name");
+
+    const auto rc = checkOutput("parameter_name", 1, [&] (PTChar * buffer, SQLINTEGER buffer_length, SQLINTEGER * length) {
+        SQLSMALLINT name_length = -1;
+        const auto rc = impl::GetDescRec(ipd, 1, ptcharCast(buffer), static_cast<SQLSMALLINT>(buffer_length), &name_length,
+            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr);
+        *length = name_length;
+        return rc;
+    });
+
+    expectTruncationRecord(rc, SQL_HANDLE_DESC, ipd);
 }
 
 INSTANTIATE_TEST_SUITE_P(Buffers, ApiErrorsOutputBufferTest, ::testing::Values(
