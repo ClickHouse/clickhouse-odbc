@@ -102,6 +102,44 @@ std::string fetchNextMethodName(FetchNextMethod method)
     return "Unknown";
 }
 
+// A second connection for the queries that check the server state. With AutoSessionId, all the statements of
+// one connection use one server session, and the server runs only one query at a time in a session.
+class ObserverConnection
+{
+public:
+    explicit ObserverConnection(SQLHENV henv)
+    {
+        ODBC_CALL_ON_ENV_THROW(henv, SQLAllocHandle(SQL_HANDLE_DBC, henv, &dbc));
+        auto dsn = fromUTF8<PTChar>(TestEnvironment::getInstance().getDSN());
+        ODBC_CALL_ON_DBC_THROW(dbc, SQLConnect(dbc, ptcharCast(dsn.data()), SQL_NTS, nullptr, 0, nullptr, 0));
+    }
+
+    ObserverConnection(const ObserverConnection &) = delete;
+    ObserverConnection & operator=(const ObserverConnection &) = delete;
+
+    ~ObserverConnection()
+    {
+        SQLDisconnect(dbc);
+        SQLFreeHandle(SQL_HANDLE_DBC, dbc);
+    }
+
+    // Column 1 of the first row of the query result.
+    SQLBIGINT queryInt64(const std::string & query)
+    {
+        SQLHSTMT stmt = nullptr;
+        ODBC_CALL_ON_DBC_THROW(dbc, SQLAllocHandle(SQL_HANDLE_STMT, dbc, &stmt));
+        auto free_stmt = [](SQLHSTMT stmt) { SQLFreeHandle(SQL_HANDLE_STMT, stmt); };
+        auto stmt_cleanup = std::unique_ptr<void, decltype(free_stmt)>(stmt, free_stmt);
+
+        ODBC_CALL_ON_STMT_THROW(stmt, execDirect(stmt, query));
+        ODBC_CALL_ON_STMT_THROW(stmt, SQLFetch(stmt));
+        return getInt64(stmt);
+    }
+
+private:
+    SQLHDBC dbc = nullptr;
+};
+
 } // namespace
 
 class CursorApiTest
@@ -289,6 +327,22 @@ TEST_P(FetchScrollRowsetTest, ReturnsRowsetsWithStatusAndCount)
     while (first_row < row_count) {
         const auto expected_rows = std::min(rowset_size, row_count - first_row);
 
+        // Values that the driver never writes, so that each check sees what this fetch wrote.
+        // (SQL_ROW_SUCCESS is 0, the value of a zero-initialized array.)
+        constexpr SQLUSMALLINT status_not_set = 0xFFFF;
+        std::fill(std::begin(row_status), std::end(row_status), status_not_set);
+        std::fill(std::begin(numbers), std::end(numbers), SQLBIGINT{-1});
+        std::fill(std::begin(number_indicators), std::end(number_indicators), SQLLEN{-12345});
+        std::fill(std::begin(text_indicators), std::end(text_indicators), SQLLEN{-12345});
+        for (auto & text : texts)
+            std::fill(std::begin(text), std::end(text), SQLCHAR{'X'});
+        for (auto & row : rows) {
+            row.number = -1;
+            row.number_indicator = -12345;
+            std::fill(std::begin(row.text), std::end(row.text), SQLCHAR{'X'});
+            row.text_indicator = -12345;
+        }
+
         ASSERT_EQ(SQLFetchScroll(hstmt, SQL_FETCH_NEXT, 0), SQL_SUCCESS) << extract_diagnostics(hstmt, SQL_HANDLE_STMT);
         ASSERT_EQ(rows_fetched, expected_rows);
 
@@ -364,50 +418,54 @@ protected:
         return (method == CloseMethod::CloseCursor ? SQLCloseCursor(hstmt) : SQLFreeStmt(hstmt, SQL_CLOSE));
     }
 
-    std::string runningQueryCountQuery(const std::string & query_id)
+    SQLBIGINT runningQueryCount(ObserverConnection & observer, const std::string & query_id)
     {
         // On a cluster (ClickHouse Cloud), the query can run on another replica.
         std::string processes = "system.processes";
-        const auto cluster_nodes = std::stoi(*singleStringQuery(
-            "SELECT count() FROM system.clusters WHERE cluster = 'default'"));
-        if (cluster_nodes > 1)
+        if (observer.queryInt64("SELECT count() FROM system.clusters WHERE cluster = 'default'") > 1)
             processes = "clusterAllReplicas(default, system.processes)";
-        return "SELECT count() FROM " + processes + " WHERE query_id = '" + query_id + "'";
+        return observer.queryInt64("SELECT count() FROM " + processes + " WHERE query_id = '" + query_id + "'");
     }
 
-    // The limit is below the server's http_send_timeout (30 s by default): after it, the server also stops
-    // a query whose client reads nothing, with no close.
-    bool waitUntilQueryEnds(const std::string & query_id)
+    bool waitUntilQueryEnds(
+        ObserverConnection & observer, const std::string & query_id, std::chrono::steady_clock::time_point deadline)
     {
         using namespace std::chrono_literals;
-        const auto count_query = runningQueryCountQuery(query_id);
-        const auto deadline = std::chrono::steady_clock::now() + 10s;
-        while (*singleStringQuery(count_query) != "0") {
-            if (std::chrono::steady_clock::now() > deadline)
+        while (true) {
+            const auto count = runningQueryCount(observer, query_id);
+            const auto now = std::chrono::steady_clock::now();
+            if (count == 0)
+                return now <= deadline;
+            if (now > deadline)
                 return false;
             std::this_thread::sleep_for(100ms);
         }
-        return true;
     }
 
     // Reads the first rows of the result set, then closes the cursor.
-    void readThenClose(CloseMethod method, ReadState read_state, std::size_t rows_to_read)
+    void readThenClose(ObserverConnection & observer, CloseMethod method, ReadState read_state, std::size_t rows_to_read)
     {
+        using namespace std::chrono_literals;
+
         EXPECT_EQ(fetchRows(hstmt, rows_to_read), sequence(0, rows_to_read));
         const auto query_id = getQueryId();
 
         if (read_state == ReadState::ReadToEnd) {
             EXPECT_EQ(SQLFetch(hstmt), SQL_NO_DATA);
         } else {
-            EXPECT_EQ(*singleStringQuery(runningQueryCountQuery(query_id)), "1")
+            EXPECT_EQ(runningQueryCount(observer, query_id), 1)
                 << "query " << query_id << " must still run before the close";
         }
+
+        // The query must end within 10 s from the start of the close. The limit is below the server's
+        // http_send_timeout (30 s by default): after it, the server also stops a query whose client reads nothing.
+        const auto deadline = std::chrono::steady_clock::now() + 10s;
 
         EXPECT_EQ(closeCursor(method), SQL_SUCCESS) << extract_diagnostics(hstmt, SQL_HANDLE_STMT);
 
         if (read_state == ReadState::PartlyRead) {
-            EXPECT_TRUE(waitUntilQueryEnds(query_id))
-                << "query " << query_id << " still runs 10 s after the cursor was closed";
+            EXPECT_TRUE(waitUntilQueryEnds(observer, query_id, deadline))
+                << "query " << query_id << " still runs 10 s after the start of the close";
         }
     }
 };
@@ -423,18 +481,20 @@ TEST_P(CloseCursorTest, StatementRunsAgainAfterClose)
         ? std::string("SELECT toInt64(number) FROM system.numbers SETTINGS max_execution_time = 60")
         : numbersQuery(rows_to_read));
 
+    ObserverConnection observer(henv);
+
     if (execution == Execution::Prepared) {
         STMT_OK(prepare(hstmt, query));
         STMT_OK(SQLExecute(hstmt));
     } else {
         STMT_OK(execDirect(hstmt, query));
     }
-    readThenClose(method, read_state, rows_to_read);
+    readThenClose(observer, method, read_state, rows_to_read);
 
     if (execution == Execution::Prepared) {
         // The statement is still prepared: it runs again with no new SQLPrepare and returns the rows from the start.
         STMT_OK(SQLExecute(hstmt));
-        readThenClose(method, read_state, rows_to_read);
+        readThenClose(observer, method, read_state, rows_to_read);
     } else {
         STMT_OK(execDirect(hstmt, numbersQuery(3, 10)));
         EXPECT_EQ(fetchRows(hstmt), sequence(10, 3));
