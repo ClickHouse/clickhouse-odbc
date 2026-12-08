@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 
 #include <initializer_list>
+#include <ostream>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -27,7 +28,13 @@ struct DiagRecord {
     std::string sqlstate;
     SQLINTEGER native = 0;
     std::string message;
+
+    bool operator==(const DiagRecord &) const = default;
 };
+
+inline void PrintTo(const DiagRecord & record, std::ostream * os) {
+    *os << "{rc " << record.rc << ", [" << record.sqlstate << "][" << record.native << "] " << record.message << "}";
+}
 
 // Reads a whole record: when the message does not fit, reads it again into a buffer of the returned length.
 DiagRecord getDiagRec(SQLSMALLINT handle_type, SQLHANDLE handle, SQLSMALLINT record_number) {
@@ -48,8 +55,15 @@ DiagRecord getDiagRec(SQLSMALLINT handle_type, SQLHANDLE handle, SQLSMALLINT rec
     }
 
     if (record.rc == SQL_SUCCESS) {
-        record.sqlstate = toUTF8(PTString(sqlstate));
-        record.message = toUTF8(PTString(message.data(), message_length));
+        // With SQL_SUCCESS the whole message fitted into the buffer.
+        EXPECT_GE(message_length, 0);
+        EXPECT_LT(message_length, static_cast<SQLSMALLINT>(message.size()));
+        if (message_length < 0 || message_length >= static_cast<SQLSMALLINT>(message.size()))
+            record.rc = SQL_ERROR;
+        else {
+            record.sqlstate = toUTF8(PTString(sqlstate));
+            record.message = toUTF8(PTString(message.data(), message_length));
+        }
     }
 
     return record;
@@ -75,7 +89,15 @@ SQLRETURN getDiagFieldString(SQLSMALLINT handle_type, SQLHANDLE handle, SQLSMALL
         buffer.resize(static_cast<std::size_t>(length) / sizeof(PTChar) + 1);
     }
 
-    value = (rc == SQL_SUCCESS ? toUTF8(PTString(buffer.data(), length / sizeof(PTChar))) : std::string{});
+    value.clear();
+    if (rc == SQL_SUCCESS) {
+        // With SQL_SUCCESS the whole field fitted into the buffer.
+        EXPECT_GE(length, 0);
+        EXPECT_LT(length, static_cast<SQLSMALLINT>(buffer.size() * sizeof(PTChar)));
+        if (length < 0 || length >= static_cast<SQLSMALLINT>(buffer.size() * sizeof(PTChar)))
+            return SQL_ERROR;
+        value = toUTF8(PTString(buffer.data(), length / sizeof(PTChar)));
+    }
     return rc;
 }
 
@@ -371,6 +393,9 @@ TEST_F(ApiErrorsTest, GetDiagRecArguments) {
     failWithInvalidDescriptorIndex();
     const auto count = getDiagNumber(SQL_HANDLE_STMT, hstmt);
     ASSERT_GE(count, 1);
+    const auto before = getDiagRec(SQL_HANDLE_STMT, hstmt, 1);
+    ASSERT_EQ(before.rc, SQL_SUCCESS);
+    ASSERT_EQ(before.sqlstate, "07009");
 
     PTChar sqlstate[6] = {};
     PTChar message[256] = {};
@@ -388,11 +413,8 @@ TEST_F(ApiErrorsTest, GetDiagRecArguments) {
 
     // SQLGetDiagRec does not post diagnostic records for itself.
     EXPECT_EQ(getDiagNumber(SQL_HANDLE_STMT, hstmt), count);
-    for (int i = 0; i < 2; ++i) {
-        const auto record = getDiagRec(SQL_HANDLE_STMT, hstmt, 1);
-        EXPECT_EQ(record.rc, SQL_SUCCESS);
-        EXPECT_EQ(record.sqlstate, "07009");
-    }
+    for (int i = 0; i < 2; ++i)
+        EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 1), before);
 
     // SQLGetDiagRec cannot be used for the header, and the header is not changed by the calls above.
     SQLRETURN return_code = SQL_SUCCESS;
@@ -408,6 +430,8 @@ TEST_F(ApiErrorsTest, GetDiagFieldArguments) {
     failWithInvalidDescriptorIndex();
     const auto count = getDiagNumber(SQL_HANDLE_STMT, hstmt);
     ASSERT_GE(count, 1);
+    const auto before = getDiagRec(SQL_HANDLE_STMT, hstmt, 1);
+    ASSERT_EQ(before.rc, SQL_SUCCESS);
 
     SQLINTEGER native = 0;
     EXPECT_EQ(getDiagFieldNum(SQL_HANDLE_STMT, hstmt, -1, SQL_DIAG_NATIVE, native), SQL_ERROR);
@@ -434,7 +458,7 @@ TEST_F(ApiErrorsTest, GetDiagFieldArguments) {
 
     // SQLGetDiagField does not post diagnostic records for itself.
     EXPECT_EQ(getDiagNumber(SQL_HANDLE_STMT, hstmt), count);
-    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 1).sqlstate, "07009");
+    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 1), before);
 }
 
 // SQLGetDiagRec and SQLGetDiagField return the same SQL_DIAG_SQLSTATE, SQL_DIAG_NATIVE and SQL_DIAG_MESSAGE_TEXT
@@ -461,43 +485,52 @@ TEST_F(ApiErrorsTest, GetDiagRecAndGetDiagFieldAgree) {
 }
 
 // SQLGetDiagRec, SQLGetDiagField: "An application can scan all diagnostic records by incrementing RecNumber". "SQL_NO_DATA:
-// RecNumber was greater than the number of diagnostic records". With two records on the handle, each is read by its
-// number, SQL_DIAG_NUMBER is 2, and record 3 gives SQL_NO_DATA. The second record is added through the statement object:
-// no ODBC call on a handle without a server posts two records.
-TEST_F(ApiErrorsTest, TwoRecords) {
+// RecNumber was greater than the number of diagnostic records". One more record is added after the records of an error,
+// through the statement object (no ODBC call on a handle without a server posts more than one record). It is read by
+// its number, SQL_DIAG_NUMBER counts it, and the number after it gives SQL_NO_DATA. Its message is longer than the
+// first buffer of the helpers, so they read it again in full.
+TEST_F(ApiErrorsTest, AnotherRecord) {
     failWithInvalidDescriptorIndex();
-    ASSERT_EQ(getDiagNumber(SQL_HANDLE_STMT, hstmt), 1);
-    ASSERT_EQ(CALL_WITH_TYPED_HANDLE_SKIP_DIAG(SQL_HANDLE_STMT, hstmt, [] (Statement & statement) {
-        statement.fillDiag("01000", "second diagnostic record", 37);
+    const auto count = getDiagNumber(SQL_HANDLE_STMT, hstmt);
+    ASSERT_GE(count, 1);
+    const auto first = getDiagRec(SQL_HANDLE_STMT, hstmt, 1);
+    ASSERT_EQ(first.sqlstate, "07009");
+
+    const std::string message = "another diagnostic record " + std::string(400, 'y');
+    ASSERT_EQ(CALL_WITH_TYPED_HANDLE_SKIP_DIAG(SQL_HANDLE_STMT, hstmt, [&] (Statement & statement) {
+        statement.fillDiag("01000", message, 37);
         return SQL_SUCCESS;
     }), SQL_SUCCESS);
 
-    EXPECT_EQ(getDiagNumber(SQL_HANDLE_STMT, hstmt), 2);
-    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 1).sqlstate, "07009");
+    const auto added = static_cast<SQLSMALLINT>(count + 1);
+    EXPECT_EQ(getDiagNumber(SQL_HANDLE_STMT, hstmt), count + 1);
+    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 1), first);
 
-    const auto second = getDiagRec(SQL_HANDLE_STMT, hstmt, 2);
-    ASSERT_EQ(second.rc, SQL_SUCCESS);
-    EXPECT_EQ(second.sqlstate, "01000");
-    EXPECT_EQ(second.native, 37);
-    EXPECT_EQ(second.message, "second diagnostic record");
+    const auto record = getDiagRec(SQL_HANDLE_STMT, hstmt, added);
+    ASSERT_EQ(record.rc, SQL_SUCCESS);
+    EXPECT_EQ(record.sqlstate, "01000");
+    EXPECT_EQ(record.native, 37);
+    EXPECT_EQ(record.message, message);
 
-    std::string sqlstate;
-    EXPECT_EQ(getDiagFieldString(SQL_HANDLE_STMT, hstmt, 2, SQL_DIAG_SQLSTATE, sqlstate), SQL_SUCCESS);
-    EXPECT_EQ(sqlstate, "01000");
+    std::string field;
+    EXPECT_EQ(getDiagFieldString(SQL_HANDLE_STMT, hstmt, added, SQL_DIAG_SQLSTATE, field), SQL_SUCCESS);
+    EXPECT_EQ(field, "01000");
+    EXPECT_EQ(getDiagFieldString(SQL_HANDLE_STMT, hstmt, added, SQL_DIAG_MESSAGE_TEXT, field), SQL_SUCCESS);
+    EXPECT_EQ(field, message);
     SQLINTEGER native = -1;
-    EXPECT_EQ(getDiagFieldNum(SQL_HANDLE_STMT, hstmt, 2, SQL_DIAG_NATIVE, native), SQL_SUCCESS);
+    EXPECT_EQ(getDiagFieldNum(SQL_HANDLE_STMT, hstmt, added, SQL_DIAG_NATIVE, native), SQL_SUCCESS);
     EXPECT_EQ(native, 37);
 
-    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 3).rc, SQL_NO_DATA);
-    EXPECT_EQ(getDiagFieldString(SQL_HANDLE_STMT, hstmt, 3, SQL_DIAG_SQLSTATE, sqlstate), SQL_NO_DATA);
+    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, static_cast<SQLSMALLINT>(added + 1)).rc, SQL_NO_DATA);
+    EXPECT_EQ(getDiagFieldString(SQL_HANDLE_STMT, hstmt, static_cast<SQLSMALLINT>(added + 1), SQL_DIAG_SQLSTATE, field), SQL_NO_DATA);
 
-    // The next call on the handle replaces both records.
+    // The next call on the handle replaces all records.
     char buffer[16] = {};
     SQLLEN indicator = 0;
     ASSERT_EQ(impl::BindCol(hstmt, 1, SQL_C_CHAR, buffer, sizeof(buffer), &indicator), SQL_SUCCESS);
     EXPECT_EQ(getDiagNumber(SQL_HANDLE_STMT, hstmt), 0);
     EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 1).rc, SQL_NO_DATA);
-    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 2).rc, SQL_NO_DATA);
+    EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, added).rc, SQL_NO_DATA);
 }
 
 class ApiErrorsStatementOnlyDiagFieldTest
@@ -700,9 +733,7 @@ protected:
     // records of the statement as they were.
     void expectRecordsUnchanged(const DiagRecord & before, SQLINTEGER count_before) {
         EXPECT_EQ(getDiagNumber(SQL_HANDLE_STMT, hstmt), count_before);
-        const auto after = getDiagRec(SQL_HANDLE_STMT, hstmt, 1);
-        EXPECT_EQ(after.sqlstate, before.sqlstate);
-        EXPECT_EQ(after.message, before.message);
+        EXPECT_EQ(getDiagRec(SQL_HANDLE_STMT, hstmt, 1), before);
 
         SQLRETURN return_code = SQL_SUCCESS;
         EXPECT_EQ(getDiagFieldNum(SQL_HANDLE_STMT, hstmt, 0, SQL_DIAG_RETURNCODE, return_code), SQL_SUCCESS);

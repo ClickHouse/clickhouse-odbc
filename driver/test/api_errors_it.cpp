@@ -21,6 +21,10 @@ struct DiagRecord {
     bool operator==(const DiagRecord &) const = default;
 };
 
+inline void PrintTo(const DiagRecord & record, std::ostream * os) {
+    *os << "[" << record.sqlstate << "][" << record.native << "] " << record.message;
+}
+
 // Reads all records. A message that does not fit is read again into a buffer of the returned length.
 std::vector<DiagRecord> getDiagRecords(SQLSMALLINT handle_type, SQLHANDLE handle) {
     std::vector<DiagRecord> records;
@@ -45,6 +49,12 @@ std::vector<DiagRecord> getDiagRecords(SQLSMALLINT handle_type, SQLHANDLE handle
 
         EXPECT_EQ(rc, SQL_SUCCESS);
         if (rc != SQL_SUCCESS)
+            break;
+
+        // With SQL_SUCCESS the whole message fitted into the buffer.
+        EXPECT_GE(message_length, 0);
+        EXPECT_LT(message_length, static_cast<SQLSMALLINT>(message.size()));
+        if (message_length < 0 || message_length >= static_cast<SQLSMALLINT>(message.size()))
             break;
 
         records.push_back({toUTF8(sqlstate), native, toUTF8(std::basic_string<PTChar>(message.data(), message_length))});
@@ -157,7 +167,9 @@ TEST_P(ApiErrorsServerErrorTest, StatementAfterTheError) {
 
 INSTANTIATE_TEST_SUITE_P(ServerErrors, ApiErrorsServerErrorTest, ::testing::Values(
     ServerErrorCase{"ThrowIf", "SELECT throwIf(1)", "Value passed to 'throwIf' function is non-zero"},
-    ServerErrorCase{"ThrowIfWithMessage", "SELECT throwIf(1, 'odbc api errors test message')", "odbc api errors test message"}
+    ServerErrorCase{"ThrowIfWithMessage", "SELECT throwIf(1, 'odbc api errors test message')", "odbc api errors test message"},
+    // A message longer than the first buffer of the reader: SQLGetDiagRec truncates it, and the reader reads it again.
+    ServerErrorCase{"ThrowIfWithLongMessage", "SELECT throwIf(1, '" + std::string(2000, 'x') + "')", std::string(2000, 'x')}
 ), [] (const auto & info) {
     return info.param.name;
 });
@@ -167,7 +179,8 @@ INSTANTIATE_TEST_SUITE_P(ServerErrors, ApiErrorsServerErrorTest, ::testing::Valu
 // "If the number of affected rows is not available, *RowCountPtr is set to -1." So the INSERT of 3 rows gives 3, or -1
 // (the driver gives -1: ClickHouse/clickhouse-odbc#335); 0 is wrong.
 TEST_F(ApiErrorsIntegrationTest, RowCountAfterInsert) {
-    ASSERT_EQ(execDirect("INSERT INTO FUNCTION null('x UInt8') VALUES (1), (2), (3)"), SQL_SUCCESS);
+    ASSERT_EQ(execDirect("INSERT INTO FUNCTION null('x UInt8') VALUES (1), (2), (3)"), SQL_SUCCESS)
+        << extract_diagnostics(hstmt, SQL_HANDLE_STMT);
 
     // The successful INSERT posted no records. SQLGetDiagRec and SQLGetDiagField do not clear them, SQLRowCount does.
     EXPECT_TRUE(getDiagRecords(SQL_HANDLE_STMT, hstmt).empty());
