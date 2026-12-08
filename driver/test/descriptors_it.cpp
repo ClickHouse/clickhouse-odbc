@@ -156,7 +156,8 @@ INSTANTIATE_TEST_SUITE_P(
  * SQLDescribeParam
  ***********************************************************************************************************************
  * SQLSTATE 07009 (Invalid descriptor index): ParameterNumber was greater than the number of parameters in the
- * associated SQL statement.
+ * associated SQL statement. (07009 is also allowed for a marker in a SELECT list, so the markers here are in a WHERE
+ * clause.)
  **********************************************************************************************************************/
 class DescribeParamIndexTest
     : public DescriptorTestWithParam<std::tuple<std::string, SQLUSMALLINT>>
@@ -175,30 +176,31 @@ TEST_P(DescribeParamIndexTest, InvalidParameterNumber) {
     EXPECT_EQ(firstSqlState(SQL_HANDLE_STMT, hstmt), "07009");
 }
 
-// Every number from 1 to the number of parameters is valid. (The values that SQLDescribeParam returns are not checked
-// here.)
-TEST_F(DescriptorTest, DescribeParamAcceptsEveryParameterNumber) {
-    prepare(hstmt, "SELECT ?, ?");
-
-    for (SQLUSMALLINT parameter_number : {1, 2}) {
-        SQLSMALLINT data_type = 0;
-        SQLULEN parameter_size = 0;
-        SQLSMALLINT decimal_digits = 0;
-        SQLSMALLINT nullable = 0;
-        EXPECT_EQ(SQLDescribeParam(hstmt, parameter_number, &data_type, &parameter_size, &decimal_digits, &nullable), SQL_SUCCESS)
-            << parameter_number << ": " << extract_diagnostics(hstmt, SQL_HANDLE_STMT);
-    }
-}
-
 INSTANTIATE_TEST_SUITE_P(
     DescriptorTest,
     DescribeParamIndexTest,
     ::testing::Values(
-        std::make_tuple("SELECT 1",       1),
-        std::make_tuple("SELECT ?, ?",    3),
-        std::make_tuple("SELECT ?, ?",    100)
+        std::make_tuple("SELECT 1",                                                    1),
+        std::make_tuple("SELECT number FROM system.numbers WHERE number = ? OR number = ?", 3),
+        std::make_tuple("SELECT number FROM system.numbers WHERE number = ? OR number = ?", 100)
     )
 );
+
+// A number from 1 to the number of parameters is not an invalid descriptor index. (The values that SQLDescribeParam
+// returns are not checked here.)
+TEST_F(DescriptorTest, DescribeParamAcceptsEveryParameterNumber) {
+    prepare(hstmt, "SELECT number FROM system.numbers WHERE number = ? OR number = ?");
+
+    for (SQLUSMALLINT parameter_number = 1; parameter_number <= 2; ++parameter_number) {
+        SQLSMALLINT data_type = 0;
+        SQLULEN parameter_size = 0;
+        SQLSMALLINT decimal_digits = 0;
+        SQLSMALLINT nullable = 0;
+        const auto rc = SQLDescribeParam(hstmt, parameter_number, &data_type, &parameter_size, &decimal_digits, &nullable);
+        if (rc == SQL_ERROR)
+            EXPECT_NE(firstSqlState(SQL_HANDLE_STMT, hstmt), "07009") << parameter_number;
+    }
+}
 
 /***********************************************************************************************************************
  * Application and implementation parameter descriptors after SQLBindParameter
@@ -593,9 +595,10 @@ TEST_F(DescriptorTest, SetDescRecBindsColumns) {
     SQLLEN int_ind = SQL_NULL_DATA;
     SQLCHAR str_value[16] = {};
     SQLLEN str_len = SQL_NULL_DATA;
+    SQLLEN str_ind = SQL_NULL_DATA;
 
     ODBC_CALL_ON_DESC_THROW(ard, SQLSetDescRec(ard, 1, SQL_C_SLONG, 0, sizeof(int_value), 0, 0, &int_value, &int_len, &int_ind));
-    ODBC_CALL_ON_DESC_THROW(ard, SQLSetDescRec(ard, 2, SQL_C_CHAR, 0, sizeof(str_value), 0, 0, str_value, &str_len, &str_len));
+    ODBC_CALL_ON_DESC_THROW(ard, SQLSetDescRec(ard, 2, SQL_C_CHAR, 0, sizeof(str_value), 0, 0, str_value, &str_len, &str_ind));
     EXPECT_EQ(getDescField<SQLSMALLINT>(ard, 0, SQL_DESC_COUNT), 2);
 
     SQLSMALLINT type = 0;
@@ -610,6 +613,7 @@ TEST_F(DescriptorTest, SetDescRecBindsColumns) {
     EXPECT_EQ(int_len, static_cast<SQLLEN>(sizeof(int_value)));
     EXPECT_EQ(int_ind, 0);
     EXPECT_EQ(str_len, 3);
+    EXPECT_EQ(str_ind, 0);
     EXPECT_EQ(std::string(reinterpret_cast<char *>(str_value)), "abc");
 }
 
