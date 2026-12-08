@@ -66,7 +66,7 @@ set (BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 option (CH_ODBC_ALLOW_UNSAFE_DISPATCH "Allow unchecked handle dispatching (may slightly increase performance in some scenarios)" ON)
 option (CH_ODBC_ENABLE_INSTALL "Enable install targets (required for packaging)" ON)
 cmake_dependent_option (CH_ODBC_ENABLE_TESTING "Enable test targets" ON "BUILD_TESTING" OFF)
-cmake_dependent_option (CH_ODBC_TEST_TLS "Enable the TLS integration tests (they need the TLS test server of test/docker-compose.tls.yml; not on Windows)" OFF "CH_ODBC_ENABLE_TESTING;NOT WIN32" OFF)
+cmake_dependent_option (CH_ODBC_TEST_TLS "Enable the TLS integration tests (they need the TLS test server of test/docker-compose.tls.yml)" OFF "CH_ODBC_ENABLE_TESTING" OFF)
 option (CH_ODBC_ENABLE_CODE_COVERAGE "Enable Code Coverage" OFF)
 cmake_dependent_option (CH_ODBC_USE_ICU "Use ICU library, instead of C++ STD, for Unicode conversions" ON "NOT MSVC" OFF)
 

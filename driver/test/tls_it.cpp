@@ -1,10 +1,9 @@
 // TLS integration tests: certificate verification, SSLMode, CALocation, the default CA store and
 // the client certificate.
 //
-// They are built only with -DCH_ODBC_TEST_TLS=ON (not on Windows: `Driver=<library path>` and
-// CALocation need unixODBC and OpenSSL), and need the TLS endpoints of test/docker-compose.tls.yml
-// (see test/tls/server-config.xml) and the certificates of test/tls/gen-certs.sh. The environment
-// variables (all required; the URLs are https://<host>:<port>):
+// They are built only with -DCH_ODBC_TEST_TLS=ON, and need the TLS endpoints of
+// test/docker-compose.tls.yml (see test/tls/server-config.xml) and the certificates of
+// test/tls/gen-certs.sh. The environment variables (all required; the URLs are https://<host>:<port>):
 //
 //   CH_ODBC_TLS_TEST_URL_TEST_CA             certificate of the test CA, e.g. https://localhost:8443
 //   CH_ODBC_TLS_TEST_URL_OTHER_CA            certificate of the other CA (8444)
@@ -12,12 +11,24 @@
 //                                            another name: https://localhost:8445
 //   CH_ODBC_TLS_TEST_URL_CLIENT_CERTIFICATE  requires a client certificate of the test CA (8446)
 //   CH_ODBC_TLS_TEST_CERTS                   the output directory of gen-certs.sh
+//   CH_ODBC_TLS_TEST_CLIENT_CERTIFICATE_THUMBPRINT
+//                                            Windows only: the SHA-1 thumbprint of client.crt
 //
-// The case SystemStore also needs ca.crt in the system certificate store: with no CALocation, the
-// bundled curl uses the default store of the bundled OpenSSL (CURL_CA_FALLBACK, OPENSSLDIR=/etc/ssl).
-// No other case depends on the system store: the CALocation cases use the other CA, which is never
-// in the system store; the other cases name ca.crt in CALocation, which replaces the store, or do not
-// verify (SSLMode=allow), or expect a refusal for a CA that is never in the store.
+// Linux and macOS: the tests connect with `Driver=<path of the driver library>` (unixODBC). The case
+// SystemStore also needs ca.crt in the system certificate store: with no CALocation, the bundled curl
+// uses the default store of the bundled OpenSSL (CURL_CA_FALLBACK, OPENSSLDIR=/etc/ssl). No other
+// case depends on the system store: the CALocation cases use the other CA, which is never in the
+// system store; the other cases name ca.crt in CALocation, which replaces the store, or do not verify
+// (SSLMode=allow), or expect a refusal for a CA that is never in the store.
+//
+// Windows: the tests connect by the driver names that .github/workflows/Windows.yml registers. curl
+// uses Schannel, and the driver ignores CALocation and CertificateFile (README): the system store
+// decides which CAs are trusted, and PrivateKeyFile names a certificate in the CurrentUser\MY store.
+// So each case that verifies the certificate needs ca.crt in the system store (Root), and the client
+// certificate cases need client.pfx in CH_ODBC_TLS_TEST_CERTS and its certificate with the key in
+// CurrentUser\MY (the TLS step of .github/workflows/Windows.yml makes both). The certificates of
+// gen-certs.sh have no revocation information, so these cases connect only because the driver ignores
+// an unknown revocation status (CURLSSLOPT_REVOKE_BEST_EFFORT).
 //
 // Each case is a ctest entry of its own, so that each case runs in its own process, and TLS state
 // in the process cannot change the result of another case (as in #595).
@@ -36,7 +47,7 @@
 #include <string>
 #include <vector>
 
-#ifndef CH_ODBC_TLS_TEST_DRIVER
+#if !defined(_WIN32) && !defined(CH_ODBC_TLS_TEST_DRIVER)
 #    error "CH_ODBC_TLS_TEST_DRIVER must be the path of the driver library"
 #endif
 
@@ -81,11 +92,21 @@ enum class CA {
     OtherCADirectory, // other-ca.crt in a hashed directory
 };
 
+// How the connection names the client certificate of the test client (README, PrivateKeyFile).
+enum class ClientCertificate {
+    None,
+    // Linux and macOS: CertificateFile and PrivateKeyFile, the PEM files client.crt and client.key.
+    // Windows: PrivateKeyFile, the subject common name of client.crt in CurrentUser\MY.
+    Default,
+    StoreReference, // Windows: PrivateKeyFile=CurrentUser\MY\<SHA-1 thumbprint>
+    PKCS12File,     // Windows: PrivateKeyFile=client.pfx, which is not supported
+};
+
 struct TLSConnection {
     Endpoint endpoint;
     std::string ssl_mode = {};       // the value of SSLMode; empty: not in the connection string
     CA ca = CA::None;                // CALocation
-    bool client_certificate = false; // CertificateFile and PrivateKeyFile of the test client
+    ClientCertificate client_certificate = ClientCertificate::None;
     bool server_and_port = false;    // Server= and Port= of the URL, in place of Url=
     bool verify_early = false;       // VerifyConnectionEarly=on: the driver runs `SELECT 1` at connect
 };
@@ -97,6 +118,9 @@ struct TLSCase {
     // For a refused case: connections that differ from it in one point each, and must connect, in the
     // same process, so that the refusal has only the reason that the case tests.
     std::vector<TLSConnection> controls = {};
+    // For a refused case: the driver refuses the connection string at connect, before it sends a request,
+    // also with no VerifyConnectionEarly.
+    bool refused_at_connect = false;
 };
 
 void PrintTo(const TLSCase & test_case, std::ostream * os) {
@@ -142,8 +166,21 @@ std::string certificate(const std::string & file) {
     return requiredEnv("CH_ODBC_TLS_TEST_CERTS") + "/" + file;
 }
 
+std::string driverAttribute() {
+#if defined(_WIN32)
+    // The Windows Driver Manager finds a driver by its registered name, not by a path.
+#    if defined(UNICODE)
+    return "Driver={ClickHouse ODBC Driver (Unicode)}";
+#    else
+    return "Driver={ClickHouse ODBC Driver (ANSI)}";
+#    endif
+#else
+    return "Driver={" CH_ODBC_TLS_TEST_DRIVER "}";
+#endif
+}
+
 std::string connectionString(const TLSConnection & connection) {
-    std::string result = "Driver={" CH_ODBC_TLS_TEST_DRIVER "}";
+    std::string result = driverAttribute();
     const auto address = endpointAddress(connection.endpoint);
 
     if (connection.server_and_port) {
@@ -164,15 +201,53 @@ std::string connectionString(const TLSConnection & connection) {
         case CA::OtherCADirectory: result += attribute("CALocation", certificate("other-ca-dir")); break;
     }
 
-    if (connection.client_certificate) {
-        result += attribute("CertificateFile", certificate("client.crt"));
-        result += attribute("PrivateKeyFile", certificate("client.key"));
+    switch (connection.client_certificate) {
+        case ClientCertificate::None:
+            break;
+        case ClientCertificate::Default:
+#if defined(_WIN32)
+            // The subject common name of client.crt (test/tls/gen-certs.sh).
+            result += attribute("PrivateKeyFile", "clickhouse-odbc-test-client");
+#else
+            result += attribute("CertificateFile", certificate("client.crt"));
+            result += attribute("PrivateKeyFile", certificate("client.key"));
+#endif
+            break;
+        case ClientCertificate::StoreReference:
+            result += attribute("PrivateKeyFile",
+                std::string("CurrentUser\\MY\\") + requiredEnv("CH_ODBC_TLS_TEST_CLIENT_CERTIFICATE_THUMBPRINT"));
+            break;
+        case ClientCertificate::PKCS12File:
+            result += attribute("PrivateKeyFile", certificate("client.pfx"));
+            break;
     }
 
     if (connection.verify_early)
         result += attribute("VerifyConnectionEarly", "on");
 
     return result;
+}
+
+// A case at the endpoint of the other CA, which the client does not trust. The controls differ from
+// the case only in what the client trusts.
+TLSCase untrustedCA(const std::string & name, const TLSConnection & connection) {
+    std::vector<TLSConnection> controls;
+#if defined(_WIN32)
+    // The system store decides, and CALocation is ignored (README). So one control connects to the
+    // endpoint of the test CA, which is in the store, and one does not verify the certificate of the
+    // same endpoint.
+    auto trusted_endpoint = connection;
+    trusted_endpoint.endpoint = Endpoint::TestCA;
+    auto no_verification = connection;
+    no_verification.ssl_mode = "allow";
+    controls = {trusted_endpoint, no_verification};
+#else
+    // CALocation names the other CA.
+    auto trusted_ca = connection;
+    trusted_ca.ca = CA::OtherCAFile;
+    controls = {trusted_ca};
+#endif
+    return TLSCase{name, connection, false, controls};
 }
 
 } // namespace
@@ -223,7 +298,8 @@ TEST_P(TLSTest, Query) {
         disconnect();
     }
 
-    const auto refused_at_connect = !test_case.connects && test_case.connection.verify_early;
+    const auto refused_at_connect =
+        !test_case.connects && (test_case.connection.verify_early || test_case.refused_at_connect);
     auto connection_string = fromUTF8<PTChar>(connectionString(test_case.connection));
     const auto rc = SQLDriverConnect(
         hdbc, NULL, ptcharCast(connection_string.data()), SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT);
@@ -265,10 +341,11 @@ TEST_P(TLSTest, Query) {
     }
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    TLS,
-    TLSTest,
-    ::testing::Values(
+namespace {
+
+std::vector<TLSCase> tlsCases() {
+    std::vector<TLSCase> cases = {
+#if !defined(_WIN32)
         // CALocation, with the other CA: it is never in the system store.
         TLSCase{"CALocationFile",
             {.endpoint = Endpoint::OtherCA, .ca = CA::OtherCAFile}, true},
@@ -276,35 +353,30 @@ INSTANTIATE_TEST_SUITE_P(
             {.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::OtherCAFile}, true},
         TLSCase{"CALocationDirectory",
             {.endpoint = Endpoint::OtherCA, .ca = CA::OtherCADirectory}, true},
+#endif
 
         // No CALocation: the system store (needs ca.crt there).
         TLSCase{"SystemStore",
             {.endpoint = Endpoint::TestCA}, true},
 
-        // A certificate of a CA that is not trusted. The control trusts that CA.
-        TLSCase{"UntrustedCA",
-            {.endpoint = Endpoint::OtherCA, .ca = CA::TestCA}, false,
-            {TLSConnection{.endpoint = Endpoint::OtherCA, .ca = CA::OtherCAFile}}},
-        TLSCase{"UntrustedCANoCALocation",
-            {.endpoint = Endpoint::OtherCA}, false,
-            {TLSConnection{.endpoint = Endpoint::OtherCA, .ca = CA::OtherCAFile}}},
-        TLSCase{"UntrustedCAPrefer",
-            {.endpoint = Endpoint::OtherCA, .ssl_mode = "prefer", .ca = CA::TestCA}, false,
-            {TLSConnection{.endpoint = Endpoint::OtherCA, .ssl_mode = "prefer", .ca = CA::OtherCAFile}}},
-        TLSCase{"UntrustedCARequire",
-            {.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::TestCA}, false,
-            {TLSConnection{.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::OtherCAFile}}},
-        TLSCase{"UntrustedCAVerifyConnectionEarly",
-            {.endpoint = Endpoint::OtherCA, .ca = CA::TestCA, .verify_early = true}, false,
-            {TLSConnection{.endpoint = Endpoint::OtherCA, .ca = CA::OtherCAFile, .verify_early = true}}},
+        // A certificate of a CA that is not trusted.
+        untrustedCA("UntrustedCA",
+            {.endpoint = Endpoint::OtherCA, .ca = CA::TestCA}),
+        untrustedCA("UntrustedCANoCALocation",
+            {.endpoint = Endpoint::OtherCA}),
+        untrustedCA("UntrustedCAPrefer",
+            {.endpoint = Endpoint::OtherCA, .ssl_mode = "prefer", .ca = CA::TestCA}),
+        untrustedCA("UntrustedCARequire",
+            {.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::TestCA}),
+        untrustedCA("UntrustedCAVerifyConnectionEarly",
+            {.endpoint = Endpoint::OtherCA, .ca = CA::TestCA, .verify_early = true}),
         TLSCase{"UntrustedCAAllow",
             {.endpoint = Endpoint::OtherCA, .ssl_mode = "allow"}, true},
 
         // Server and Port with SSLMode, no Url: the port is not 443 or 8443, so only SSLMode makes it
-        // https. The control connects only with TLS.
-        TLSCase{"UntrustedCAServerAndPort",
-            {.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::TestCA, .server_and_port = true}, false,
-            {TLSConnection{.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::OtherCAFile, .server_and_port = true}}},
+        // https. The controls connect only with TLS.
+        untrustedCA("UntrustedCAServerAndPort",
+            {.endpoint = Endpoint::OtherCA, .ssl_mode = "require", .ca = CA::TestCA, .server_and_port = true}),
 
         // A certificate for another host name. The controls use the name in the certificate (the chain is
         // trusted), and the same name with SSLMode=allow (the name reaches the endpoint).
@@ -325,11 +397,36 @@ INSTANTIATE_TEST_SUITE_P(
 
         // An endpoint that requires a client certificate. The control presents one.
         TLSCase{"ClientCertificate",
-            {.endpoint = Endpoint::ClientCertificate, .ca = CA::TestCA, .client_certificate = true}, true},
+            {.endpoint = Endpoint::ClientCertificate, .ca = CA::TestCA, .client_certificate = ClientCertificate::Default}, true},
         TLSCase{"NoClientCertificate",
             {.endpoint = Endpoint::ClientCertificate, .ca = CA::TestCA}, false,
-            {TLSConnection{.endpoint = Endpoint::ClientCertificate, .ca = CA::TestCA, .client_certificate = true}}}
-    ),
+            {TLSConnection{.endpoint = Endpoint::ClientCertificate, .ca = CA::TestCA, .client_certificate = ClientCertificate::Default}}},
+
+#if defined(_WIN32)
+        // CALocation is ignored (README): a CA in CALocation is not trusted, and does not replace the
+        // system store (the control at the endpoint of the test CA connects).
+        untrustedCA("CALocationIgnored",
+            {.endpoint = Endpoint::OtherCA, .ca = CA::OtherCAFile}),
+
+        // The other forms of PrivateKeyFile (README): a reference to the certificate in the store, and a
+        // PKCS#12 file, which is not supported. The control names the certificate by its common name.
+        TLSCase{"ClientCertificateStoreReference",
+            {.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::StoreReference}, true},
+        TLSCase{"ClientCertificatePKCS12File",
+            {.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::PKCS12File}, false,
+            {TLSConnection{.endpoint = Endpoint::ClientCertificate, .client_certificate = ClientCertificate::Default}},
+            /* refused_at_connect = */ true},
+#endif
+    };
+    return cases;
+}
+
+} // namespace
+
+INSTANTIATE_TEST_SUITE_P(
+    TLS,
+    TLSTest,
+    ::testing::ValuesIn(tlsCases()),
     [] (const auto & param_info) {
         return param_info.param.name;
     }
