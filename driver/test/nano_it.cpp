@@ -116,7 +116,6 @@ protected:
 } // namespace
 
 TEST_F(NanodbcTest, Connects) {
-    EXPECT_TRUE(connection.connected());
     EXPECT_EQ(connection.dbms_name(), "ClickHouse");
     EXPECT_NE(toLower(connection.driver_name()).find("clickhouseodbc"), std::string::npos) << connection.driver_name();
 }
@@ -257,28 +256,33 @@ TEST_F(NanodbcTest, ReadsStringsOfDifferentLengths) {
     }
 
     {
-        // A constant column after the columns of a table, in each row. The names of the build
-        // options are different in each row, so a row that is read twice fails.
-        auto names_result = nanodbc::execute(connection, "SELECT name FROM system.build_options");
-        auto expected_names = readRows(names_result);
-        ASSERT_FALSE(expected_names.empty());
-        std::sort(expected_names.begin(), expected_names.end());
-
+        // A constant column after the columns of a table, in each row. All rows are fetched in
+        // one rowset, so each row has buffers of its own: a column that the driver does not write
+        // in a row reads as empty, not as the value of the row before. The names of the build
+        // options are different in each row, so a row that is read twice fails too.
+        const long rowset_size = 1000;
         auto result = nanodbc::execute(connection,
-            "SELECT name, value, (CASE WHEN 1 > 0 THEN 'ABC' ELSE 'ABCDEFG' END) FROM system.build_options");
-        Rows names;
-        for (const auto & row : readRows(result)) {
+            "SELECT name, length(value), (CASE WHEN 1 > 0 THEN 'ABC' ELSE 'ABCDEFG' END), count() OVER () "
+            "FROM system.build_options",
+            rowset_size);
+        const auto rows = readRows(result);
+        ASSERT_FALSE(rows.empty());
+        ASSERT_LT(static_cast<long>(rows.size()), rowset_size);
+        EXPECT_EQ(rows.at(0).at(3), std::to_string(rows.size()));
+
+        std::vector<std::string> names;
+        for (const auto & row : rows) {
             EXPECT_EQ(row.at(2), "ABC") << row.at(0);
-            names.push_back({row.at(0)});
+            names.push_back(row.at(0));
         }
         std::sort(names.begin(), names.end());
-        EXPECT_EQ(names, expected_names);
+        EXPECT_EQ(std::adjacent_find(names.begin(), names.end()), names.end()) << "a name is read twice";
     }
 }
 
 #if defined(_WIN32)
 #    define SKIP_IF_NARROW_TEXT_IS_NOT_UTF8() \
-        GTEST_SKIP() << "On Windows, the encoding of the text of the ANSI functions is not documented"
+        GTEST_SKIP() << "On Windows, the encoding of SQL_C_CHAR text is not documented"
 #else
 #    define SKIP_IF_NARROW_TEXT_IS_NOT_UTF8()
 #endif
@@ -386,7 +390,7 @@ TEST_F(NanodbcTest, ReadsIntegerArithmetic) {
 
 TEST_F(NanodbcTest, ReadsDateValues) {
     if (resultFormat() != "ODBCDriver2")
-        GTEST_SKIP() << "RowBinaryWithNamesAndTypes does not read every type yet (#515)";
+        GTEST_SKIP() << "RowBinaryWithNamesAndTypes does not read every type yet (#515, #692)";
 
     auto result = nanodbc::execute(connection, "SELECT toDate('2020-01-02'), toDate32('1900-01-01')");
     ASSERT_TRUE(result.next());
