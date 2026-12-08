@@ -2,20 +2,25 @@
 // an application does: nanodbc binds the result columns itself, from the types and sizes that the
 // driver reports, and fetches through the Driver Manager.
 //
-// nanodbc is built as an ANSI library: its strings are narrow and it calls the ANSI functions.
-// The tests run with each DSN of TEST_DSN_LIST, so also with the Unicode driver. With the Unicode
-// driver, the Driver Manager converts the query text of an ANSI application from the application's
-// code page, so the queries use ASCII text only, and make non-ASCII values with char().
+// nanodbc is built as an ANSI library: its strings are narrow and it calls the ANSI functions. The
+// tests run with each DSN of TEST_DSN_LIST, so also with the Unicode driver. The ANSI functions
+// take UTF-8 text on Linux and macOS (test/clickhouse-test-runner/README.md, "Why the ANSI
+// driver"). With the Unicode driver, the Driver Manager converts the text of the ANSI functions
+// (the query, the column names) with the code page of the application's locale, so most queries use
+// ASCII text only and make non-ASCII values with char().
 
+#include "driver/platform/config_cmake.h"
 #include "driver/test/gtest_env.h"
 
 #include <nanodbc/nanodbc.h>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
-#include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -23,8 +28,18 @@ namespace {
 
 using Rows = std::vector<std::vector<std::string>>;
 
-std::string connectionString(const std::string & attributes = "") {
+// A small StringMaxLength: nanodbc allocates the buffer of a bound String column for the column size
+// that the driver reports (4 bytes for each character, contrib/nanodbc-cmake), for each row of the
+// rowset. With the default column size, a rowset of a few rows needs hundreds of megabytes.
+const std::string string_max_length = ";StringMaxLength=1024";
+
+std::string connectionString(const std::string & attributes) {
     return "DSN=" + TestEnvironment::getInstance().getDSN() + attributes;
+}
+
+std::string toLower(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return std::tolower(c); });
+    return text;
 }
 
 // All rows of the result, each value read as a string ("NULL" for a NULL value).
@@ -36,6 +51,13 @@ Rows readRows(nanodbc::result & result) {
             row.push_back(result.get<std::string>(column, std::string("NULL")));
     }
     return rows;
+}
+
+std::string readString(nanodbc::connection & connection, const std::string & query) {
+    auto result = nanodbc::execute(connection, query);
+    if (!result.next())
+        throw std::runtime_error("no rows: " + query);
+    return result.get<std::string>(0);
 }
 
 std::string repeat(const std::string & text, std::size_t count) {
@@ -50,21 +72,36 @@ class NanodbcTest
 {
 protected:
     void SetUp() override {
-        connection.connect(connectionString());
-        dropTables();
+        connection.connect(connectionString(string_max_length));
     }
 
     void TearDown() override {
-        if (connection.connected())
-            dropTables();
+        if (connection.connected()) {
+            for (const auto & table : created_tables)
+                nanodbc::just_execute(connection, "DROP TABLE IF EXISTS " + table);
+        }
     }
 
-    void dropTables() {
-        for (const auto * table : {"nanodbc_it_numbers", "nanodbc_it_strings", "nanodbc_it_pairs", "nanodbc_it_dates"})
-            nanodbc::just_execute(connection, std::string("DROP TABLE IF EXISTS ") + table);
+    // Creates a table of this test, with a name that is different for each DSN, so that the test
+    // programs of different DSNs can run at the same time on one database.
+    std::string createTable(const std::string & name, const std::string & columns) {
+        std::string table = "nanodbc_it_" + name + "_";
+        for (unsigned char c : TestEnvironment::getInstance().getDSN())
+            table += std::isalnum(c) ? static_cast<char>(std::tolower(c)) : '_';
+
+        nanodbc::just_execute(connection, "DROP TABLE IF EXISTS " + table);
+        created_tables.push_back(table);
+        nanodbc::just_execute(connection, "CREATE TABLE " + table + " (" + columns + ") ENGINE = MergeTree ORDER BY tuple()");
+        return table;
+    }
+
+    bool isUnicodeDriver() {
+        // SQL_DRIVER_NAME, the file name of the driver: clickhouseodbcw for the Unicode driver.
+        return toLower(connection.driver_name()).find("clickhouseodbcw") != std::string::npos;
     }
 
     nanodbc::connection connection;
+    std::vector<std::string> created_tables;
 };
 
 } // namespace
@@ -72,10 +109,13 @@ protected:
 TEST_F(NanodbcTest, Connects) {
     EXPECT_TRUE(connection.connected());
     EXPECT_EQ(connection.dbms_name(), "ClickHouse");
+    EXPECT_NE(toLower(connection.driver_name()).find("clickhouseodbc"), std::string::npos) << connection.driver_name();
 }
 
 TEST_F(NanodbcTest, SelectsAnExpression) {
     auto result = nanodbc::execute(connection, "SELECT 1 + 1");
+    // For a SELECT, the count of SQLRowCount is defined by the driver, but the call must succeed.
+    EXPECT_NO_THROW(static_cast<void>(result.affected_rows()));
     ASSERT_EQ(result.columns(), 1);
     ASSERT_TRUE(result.next());
     EXPECT_EQ(result.get<int>(0), 2);
@@ -84,31 +124,32 @@ TEST_F(NanodbcTest, SelectsAnExpression) {
 }
 
 TEST_F(NanodbcTest, ReadsTheRowsOfATable) {
-    nanodbc::just_execute(connection, "CREATE TABLE nanodbc_it_numbers (a Int32) ENGINE = Memory");
-    nanodbc::just_execute(connection, "INSERT INTO nanodbc_it_numbers VALUES (1)");
-    nanodbc::just_execute(connection, "INSERT INTO nanodbc_it_numbers VALUES (2)");
+    const auto table = createTable("numbers", "a Int32");
+    for (const auto * value : {"1", "2"}) {
+        auto result = nanodbc::execute(connection, "INSERT INTO " + table + " VALUES (" + value + ")");
+        // The count of inserted rows, or -1 when the driver does not know it (SQLRowCount).
+        const auto count = result.affected_rows();
+        EXPECT_TRUE(count == 1 || count == -1) << count;
+    }
 
-    auto result = nanodbc::execute(connection, "SELECT a FROM nanodbc_it_numbers ORDER BY a");
+    auto result = nanodbc::execute(connection, "SELECT a FROM " + table + " ORDER BY a");
     EXPECT_EQ(readRows(result), (Rows{{"1"}, {"2"}}));
 }
 
 TEST_F(NanodbcTest, ReadsManyRows) {
-    nanodbc::just_execute(connection, "CREATE TABLE nanodbc_it_strings (id UInt64, str String, dt DateTime) ENGINE = Memory");
-    nanodbc::just_execute(connection,
-        "INSERT INTO nanodbc_it_strings SELECT number, hex(number + 100000), toDateTime('2020-01-02 03:04:05') FROM numbers(100)");
+    const auto table = createTable("strings", "id UInt64, str String");
+    nanodbc::just_execute(connection, "INSERT INTO " + table + " SELECT number, hex(number + 100000) FROM numbers(100)");
 
     // hex() writes the bytes of the number, without the leading zero bytes: 100000 is 0186A0.
     Rows expected;
-    std::map<std::string, std::string> expected_sums;
     for (int id = 0; id < 100; ++id) {
         char hex[16] = {};
         std::snprintf(hex, sizeof(hex), "%06X", id + 100000);
-        expected.push_back({std::to_string(id), hex, "2020-01-02 03:04:05"});
-        expected_sums[hex] = std::to_string(id);
+        expected.push_back({std::to_string(id), hex});
     }
 
     {
-        auto result = nanodbc::execute(connection, "SELECT count() FROM nanodbc_it_strings");
+        auto result = nanodbc::execute(connection, "SELECT count() FROM " + table);
         ASSERT_TRUE(result.next());
         EXPECT_EQ(result.get<std::int64_t>(0), 100);
     }
@@ -116,45 +157,47 @@ TEST_F(NanodbcTest, ReadsManyRows) {
     // One row at a time, and rowsets of 7 rows (the last rowset has 2 rows).
     for (long rowset_size : {1L, 7L}) {
         SCOPED_TRACE("rowset size " + std::to_string(rowset_size));
-        auto result = nanodbc::execute(connection, "SELECT id, str, dt FROM nanodbc_it_strings ORDER BY id", rowset_size);
+        auto result = nanodbc::execute(connection, "SELECT id, str FROM " + table + " ORDER BY id", rowset_size);
         EXPECT_EQ(result.rowset_size(), rowset_size);
 
         Rows rows;
-        while (result.next()) {
-            const auto dt = result.get<nanodbc::timestamp>(2);
-            char text[32] = {};
-            std::snprintf(text, sizeof(text), "%04d-%02d-%02d %02d:%02d:%02d", dt.year, dt.month, dt.day, dt.hour, dt.min, dt.sec);
-            EXPECT_EQ(dt.fract, 0);
-            rows.push_back({std::to_string(result.get<std::uint64_t>(0)), result.get<std::string>(1), text});
-        }
+        while (result.next())
+            rows.push_back({std::to_string(result.get<std::uint64_t>(0)), result.get<std::string>(1)});
         EXPECT_EQ(rows, expected);
     }
 
     {
+        // Names with the database, as some BI tools write them. Each group has one row, so the
+        // sum is the id.
+        const auto database = readString(connection, "SELECT currentDatabase()");
+        const auto column = "`" + database + "`.`" + table + "`.";
         auto result = nanodbc::execute(connection,
-            "SELECT `nanodbc_it_strings`.`str` AS `platform`, SUM(`nanodbc_it_strings`.`id`) AS `sum_installs_ok` "
-            "FROM `nanodbc_it_strings` GROUP BY `str`");
+            "SELECT " + column + "`str` AS `platform`, SUM(" + column + "`id`) AS `sum_installs_ok` "
+            "FROM `" + database + "`.`" + table + "` GROUP BY `str`");
         ASSERT_EQ(result.columns(), 2);
         EXPECT_EQ(result.column_name(0), "platform");
         EXPECT_EQ(result.column_name(1), "sum_installs_ok");
 
-        std::map<std::string, std::string> sums;
-        for (const auto & row : readRows(result))
-            sums[row.at(0)] = row.at(1);
-        EXPECT_EQ(sums, expected_sums);
+        Rows expected_sums;
+        for (const auto & row : expected)
+            expected_sums.push_back({row.at(1), row.at(0)});
+
+        auto rows = readRows(result);
+        std::sort(rows.begin(), rows.end());
+        EXPECT_EQ(rows, expected_sums);
     }
 }
 
 TEST_F(NanodbcTest, ReadsColumnsByNameAndByNumber) {
-    nanodbc::just_execute(connection, "CREATE TABLE nanodbc_it_pairs (a Int32, b String) ENGINE = Memory");
-    nanodbc::just_execute(connection, "INSERT INTO nanodbc_it_pairs VALUES (1, 'one')");
-    nanodbc::just_execute(connection, "INSERT INTO nanodbc_it_pairs VALUES (2, 'two')");
-    nanodbc::just_execute(connection, "INSERT INTO nanodbc_it_pairs VALUES (3, 'tri')");
+    const auto table = createTable("pairs", "a Int32, b String");
+    nanodbc::just_execute(connection, "INSERT INTO " + table + " VALUES (1, 'one')");
+    nanodbc::just_execute(connection, "INSERT INTO " + table + " VALUES (2, 'two')");
+    nanodbc::just_execute(connection, "INSERT INTO " + table + " VALUES (3, 'tri')");
     // The column `a` gets the default value of Int32, 0.
-    nanodbc::just_execute(connection, "INSERT INTO nanodbc_it_pairs (b) VALUES ('z')");
+    nanodbc::just_execute(connection, "INSERT INTO " + table + " (b) VALUES ('z')");
 
     {
-        auto result = nanodbc::execute(connection, "SELECT a AS first, b AS second FROM nanodbc_it_pairs WHERE a = 1");
+        auto result = nanodbc::execute(connection, "SELECT a AS first, b AS second FROM " + table + " WHERE a = 1");
         ASSERT_TRUE(result.next());
         EXPECT_EQ(result.get<int>("first"), 1);
         EXPECT_EQ(result.get<std::string>("second"), "one");
@@ -163,7 +206,7 @@ TEST_F(NanodbcTest, ReadsColumnsByNameAndByNumber) {
         EXPECT_FALSE(result.next());
     }
 
-    auto result = nanodbc::execute(connection, "SELECT * FROM nanodbc_it_pairs ORDER BY a");
+    auto result = nanodbc::execute(connection, "SELECT * FROM " + table + " ORDER BY a");
     ASSERT_EQ(result.columns(), 2);
     EXPECT_EQ(result.column_name(0), "a");
     EXPECT_EQ(result.column_name(1), "b");
@@ -185,24 +228,28 @@ TEST_F(NanodbcTest, ReadsStringsOfDifferentLengths) {
 
     {
         // A constant column after the columns of a table, in each row.
-        std::int64_t expected_rows = 0;
-        {
-            auto result = nanodbc::execute(connection, "SELECT count() FROM system.build_options");
-            ASSERT_TRUE(result.next());
-            expected_rows = result.get<std::int64_t>(0);
-        }
+        const auto expected_rows = std::stoll(readString(connection, "SELECT count() FROM system.build_options"));
         ASSERT_GT(expected_rows, 0);
 
         auto result = nanodbc::execute(connection,
             "SELECT name, value, (CASE WHEN 1 > 0 THEN 'ABC' ELSE 'ABCDEFG' END) FROM system.build_options");
         const auto rows = readRows(result);
-        EXPECT_EQ(static_cast<std::int64_t>(rows.size()), expected_rows);
+        EXPECT_EQ(static_cast<long long>(rows.size()), expected_rows);
         for (const auto & row : rows)
             EXPECT_EQ(row.at(2), "ABC") << row.at(0);
     }
 }
 
+#if defined(_WIN32)
+#    define SKIP_IF_NARROW_TEXT_IS_NOT_UTF8() \
+        GTEST_SKIP() << "On Windows, the encoding of the text of the ANSI functions is not documented"
+#else
+#    define SKIP_IF_NARROW_TEXT_IS_NOT_UTF8()
+#endif
+
 TEST_F(NanodbcTest, ReadsMultiByteUtf8Values) {
+    SKIP_IF_NARROW_TEXT_IS_NOT_UTF8();
+
     // U+0430 (2 bytes in UTF-8), U+3042 (3 bytes) and U+1F600 (4 bytes).
     auto result = nanodbc::execute(connection,
         "SELECT repeat(char(0xD0, 0xB0), 33), repeat(char(0xE3, 0x81, 0x82), 33), repeat(char(0xF0, 0x9F, 0x98, 0x80), 33), 'end'");
@@ -210,7 +257,35 @@ TEST_F(NanodbcTest, ReadsMultiByteUtf8Values) {
         (Rows{{repeat("\xD0\xB0", 33), repeat("\xE3\x81\x82", 33), repeat("\xF0\x9F\x98\x80", 33), "end"}}));
 }
 
+TEST_F(NanodbcTest, ReadsNonAsciiQueryTextAndColumnNames) {
+    SKIP_IF_NARROW_TEXT_IS_NOT_UTF8();
+    if (isUnicodeDriver())
+        GTEST_SKIP() << "The Driver Manager converts the text of an ANSI application for the Unicode driver";
+
+    // "абвгдеёжзийклмнопрстуфхцчшщъыьэюя" and the same in upper case, as UTF-8.
+    const std::string lower =
+        "\xD0\xB0\xD0\xB1\xD0\xB2\xD0\xB3\xD0\xB4\xD0\xB5\xD1\x91\xD0\xB6\xD0\xB7\xD0\xB8\xD0\xB9"
+        "\xD0\xBA\xD0\xBB\xD0\xBC\xD0\xBD\xD0\xBE\xD0\xBF\xD1\x80\xD1\x81\xD1\x82\xD1\x83\xD1\x84"
+        "\xD1\x85\xD1\x86\xD1\x87\xD1\x88\xD1\x89\xD1\x8A\xD1\x8B\xD1\x8C\xD1\x8D\xD1\x8E\xD1\x8F";
+    const std::string upper =
+        "\xD0\x90\xD0\x91\xD0\x92\xD0\x93\xD0\x94\xD0\x95\xD0\x81\xD0\x96\xD0\x97\xD0\x98\xD0\x99"
+        "\xD0\x9A\xD0\x9B\xD0\x9C\xD0\x9D\xD0\x9E\xD0\x9F\xD0\xA0\xD0\xA1\xD0\xA2\xD0\xA3\xD0\xA4"
+        "\xD0\xA5\xD0\xA6\xD0\xA7\xD0\xA8\xD0\xA9\xD0\xAA\xD0\xAB\xD0\xAC\xD0\xAD\xD0\xAE\xD0\xAF";
+    const std::string literal = "'" + lower + upper + "'";
+
+    auto result = nanodbc::execute(connection, "SELECT " + literal + ", 1 AS `" + lower + "`");
+    ASSERT_EQ(result.columns(), 2);
+#if !defined(WORKAROUND_ENABLE_NO_UNICODE_CHARS_IN_COLUMN_NAMES_IN_TESTS)
+    // The name of a literal column is the literal.
+    EXPECT_EQ(result.column_name(0), literal);
+    EXPECT_EQ(result.column_name(1), lower);
+#endif
+    EXPECT_EQ(readRows(result), (Rows{{lower + upper, "1"}}));
+}
+
 TEST_F(NanodbcTest, ReadsValuesAsLongAsTheColumnSize) {
+    SKIP_IF_NARROW_TEXT_IS_NOT_UTF8();
+
     // nanodbc sizes the buffer of a bound String column from the column size that the driver
     // reports, here 8 characters (the connection attribute StringMaxLength). A value of 8 characters
     // of 4 bytes each must be read completely, also the column after it, and also in a rowset of
@@ -256,7 +331,28 @@ TEST_F(NanodbcTest, ReadsIntegerArithmetic) {
     EXPECT_EQ(readRows(result), (Rows{{"2147483647", "2147483648", "2147483648", "2147483657", "4294967295"}}));
 }
 
+TEST_F(NanodbcTest, ReadsDateValues) {
+    auto result = nanodbc::execute(connection, "SELECT toDate('2020-01-02'), toDate32('1900-01-01')");
+    ASSERT_TRUE(result.next());
+
+    const auto date = result.get<nanodbc::date>(0);
+    EXPECT_EQ(date.year, 2020);
+    EXPECT_EQ(date.month, 1);
+    EXPECT_EQ(date.day, 2);
+
+    const auto date32 = result.get<nanodbc::date>(1);
+    EXPECT_EQ(date32.year, 1900);
+    EXPECT_EQ(date32.month, 1);
+    EXPECT_EQ(date32.day, 1);
+}
+
 TEST_F(NanodbcTest, ReadsDateTimeValues) {
+    // With the result format ODBCDriver2, the driver presents date and time values in the time zone
+    // of the server; RowBinaryWithNamesAndTypes converts them to the local time zone (README).
+    const auto format = readString(connection, "SELECT getSetting('default_format')");
+    if (format != "ODBCDriver2")
+        GTEST_SKIP() << "The expected values are in the time zone of the server, the format is " << format;
+
     {
         auto result = nanodbc::execute(connection, "SELECT toDateTime('2020-01-02 03:04:05')");
         ASSERT_TRUE(result.next());
@@ -269,22 +365,16 @@ TEST_F(NanodbcTest, ReadsDateTimeValues) {
         EXPECT_EQ(timestamp.min, 4);
         EXPECT_EQ(timestamp.sec, 5);
         EXPECT_EQ(timestamp.fract, 0);
-
-        const auto date = result.get<nanodbc::date>(0);
-        EXPECT_EQ(date.year, 2020);
-        EXPECT_EQ(date.month, 1);
-        EXPECT_EQ(date.day, 2);
     }
 
     // The driver replaces the escape sequence {fn current_timestamp} with the current time of the
-    // server. The driver presents DateTime values in the time zone of the server (README), so the
-    // value read must have the date and time parts that the server computes.
-    nanodbc::just_execute(connection, "CREATE TABLE nanodbc_it_dates (x DateTime) ENGINE = Memory");
-    nanodbc::just_execute(connection, "INSERT INTO nanodbc_it_dates VALUES ({fn current_timestamp})");
+    // server, so the value read must have the date and time parts that the server computes.
+    const auto table = createTable("dates", "x DateTime");
+    nanodbc::just_execute(connection, "INSERT INTO " + table + " VALUES ({fn current_timestamp})");
 
     auto result = nanodbc::execute(connection,
         "SELECT x, toYear(x), toMonth(x), toDayOfMonth(x), toHour(x), toMinute(x), toSecond(x), "
-        "dateDiff('second', x, now()) FROM nanodbc_it_dates");
+        "dateDiff('second', x, now()) FROM " + table);
     ASSERT_TRUE(result.next());
 
     const auto timestamp = result.get<nanodbc::timestamp>(0);

@@ -267,8 +267,8 @@ function (declare_odbc_test_targets libname UNICODE)
 
     # The tests use the driver through nanodbc, as a C++ application does. nanodbc is built as an
     # ANSI library, so there is one test program, built with the ANSI targets. It runs with each DSN,
-    # also with the DSNs of the Unicode driver.
-    if (NOT UNICODE AND TARGET ch_contrib::nanodbc)
+    # also with the DSNs of the Unicode driver (test/run_cloud_tests.* run it with the Cloud DSNs).
+    if (NOT UNICODE)
         set(nano-it-target ${libname}-nano-it)
         add_executable (${nano-it-target}
             gtest_main.cpp
@@ -283,6 +283,7 @@ function (declare_odbc_test_targets libname UNICODE)
         )
 
         target_include_directories (${nano-it-target}
+            PRIVATE ${PROJECT_BINARY_DIR} # for driver/platform/config_cmake.h
             PRIVATE ${PROJECT_SOURCE_DIR}
         )
 
