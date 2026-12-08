@@ -156,7 +156,7 @@ jobs:
 
         cat > $ODBCSYSINI/.odbcinst.ini <<-EOF
         [ODBC]
-        Trace     = 1
+        Trace     = 0
         TraceFile = ${{ github.workspace }}/run/odbc-driver-manager-trace.log
         Debug     = 1
         DebugFile = ${{ github.workspace }}/run/odbc-driver-manager-debug.log
@@ -178,7 +178,7 @@ jobs:
 
         cat > $ODBCSYSINI/.odbc.ini <<-EOF
         [ODBC]
-        Trace     = 1
+        Trace     = 0
         TraceFile = ${{ github.workspace }}/run/odbc-driver-manager-trace.log
         Debug     = 1
         DebugFile = ${{ github.workspace }}/run/odbc-driver-manager-debug.log
