@@ -486,27 +486,29 @@ TEST_P(OdbcVersionTest, ReachesTheDriver)
     const std::set<std::pair<std::string, std::string>> system_tables = tables("system");
     EXPECT_EQ(system_tables, decltype(system_tables){system_one});
 
-    // Another database can have a table "one" and match the pattern too. ODBC 3.x gives system.one and only catalogs
-    // that match the pattern ("syst", one character, "m"); ODBC 2 gives only a catalog with the literal name.
-    const auto matches_pattern = [](const std::string & catalog) {
-        if (catalog.size() < 6 || catalog.compare(0, 4, "syst") != 0 || catalog.back() != 'm')
+    // Another database can have a table "one" and match a pattern too. For a pattern "syst_<c>", ODBC 3.x gives only
+    // catalogs that match it ("syst", one character, <c>), and ODBC 2 gives only a catalog with the literal name.
+    // "syst_m" matches "system"; "syst_x" matches no catalog of a server that has only the default databases.
+    const auto matches_pattern = [](const std::string & catalog, char last) {
+        if (catalog.size() < 6 || catalog.compare(0, 4, "syst") != 0 || catalog.back() != last)
             return false;
-        // The character between "syst" and "m" is one UTF-8 character: a lead byte and its continuation bytes only.
+        // The character between "syst" and <c> is one UTF-8 character: a lead byte and its continuation bytes only.
         const auto middle = catalog.substr(4, catalog.size() - 5);
         const auto is_continuation = [](char c) { return (static_cast<unsigned char>(c) & 0xC0) == 0x80; };
         return !is_continuation(middle.front())
             && std::all_of(middle.begin() + 1, middle.end(), is_continuation);
     };
-    const auto pattern_tables = tables("syst_m");
-    for (const auto & [catalog, table] : pattern_tables)
-        EXPECT_EQ(table, "one") << catalog;
-    if (odbc_version == SQLINTEGER{SQL_OV_ODBC2}) {
-        for (const auto & [catalog, table] : pattern_tables)
-            EXPECT_EQ(catalog, "syst_m") << table;
-    } else {
-        EXPECT_EQ(pattern_tables.count(system_one), 1u);
-        for (const auto & [catalog, table] : pattern_tables)
-            EXPECT_TRUE(matches_pattern(catalog)) << catalog << "." << table;
+    for (const std::string pattern : {"syst_m", "syst_x"}) {
+        const auto pattern_tables = tables(pattern);
+        for (const auto & [catalog, table] : pattern_tables) {
+            EXPECT_EQ(table, "one") << pattern << ": " << catalog;
+            if (odbc_version == SQLINTEGER{SQL_OV_ODBC2})
+                EXPECT_EQ(catalog, pattern) << table;
+            else
+                EXPECT_TRUE(matches_pattern(catalog, pattern.back())) << pattern << ": " << catalog << "." << table;
+        }
+        if (pattern == "syst_m" && odbc_version != SQLINTEGER{SQL_OV_ODBC2})
+            EXPECT_EQ(pattern_tables.count(system_one), 1u);
     }
 }
 
