@@ -58,7 +58,14 @@ struct ResultCase {
     std::string settings = {};
     std::optional<std::string> text = {};   // expected SQL_C_CHAR text, when it is not the server's toString(value)
     bool numeric_text = false;              // compare the SQL_C_CHAR text as a number
+    bool decimal_text = false;              // compare the SQL_C_CHAR text as a decimal number, with or without a leading zero
+    bool probe = false;                     // skip the case when the server does not know the type or its setting
 };
+
+// The case reads NULL: the expectation does not come from the server.
+bool expectsNull(const ResultCase & type_case) {
+    return type_case.expr == "NULL" || type_case.expr.rfind("CAST(NULL ", 0) == 0;
+}
 
 struct ResultParams {
     std::string format;
@@ -97,11 +104,11 @@ ResultCase floating(std::string name, std::string expr, SQLSMALLINT sql_type, CT
     return result;
 }
 
-// `numeric_text`: ODBC does not define the leading zero of a value below 1 in the text of a SQL_DECIMAL value:
+// ODBC does not define the leading zero of a value below 1 in the text of a SQL_DECIMAL value:
 // RowBinaryWithNamesAndTypes gives "-.01", ODBCDriver2 gives the server's "-0.01".
-ResultCase decimal(std::string name, std::string expr, bool row_binary, SQLULEN precision, SQLSMALLINT scale, bool nullable = false, bool numeric_text = false) {
+ResultCase decimal(std::string name, std::string expr, bool row_binary, SQLULEN precision, SQLSMALLINT scale, bool nullable = false) {
     ResultCase result{std::move(name), std::move(expr), row_binary, SQL_DECIMAL, precision, scale, nullable, CType::Char};
-    result.numeric_text = numeric_text;
+    result.decimal_text = true;
     return result;
 }
 
@@ -120,12 +127,24 @@ const std::string time_settings = " SETTINGS enable_time_time64_type = 1";
 // The SQL type of Time is not checked: a Time value can be beyond a time of day, which SQL_TYPE_TIME cannot hold (#643).
 // For the same reason, only values within a day are read as SQL_C_TYPE_TIME.
 ResultCase time_case(std::string name, std::string expr, CType c_type, bool nullable = false) {
-    return {std::move(name), std::move(expr), false, std::nullopt, std::nullopt, 0, nullable, c_type, time_settings};
+    ResultCase result{std::move(name), std::move(expr), false, std::nullopt, std::nullopt, 0, nullable, c_type, time_settings};
+    result.row_binary = expectsNull(result); // RowBinaryWithNamesAndTypes reads the NULL of a type that it cannot decode
+    result.probe = true;
+    return result;
 }
 
 // Time64 is read as SQL_VARCHAR, as SQL Server does for a time with fractions of a second (datetime_it.cpp, Time64AsTimestamp).
 ResultCase time64_case(std::string name, std::string expr, bool nullable = false) {
-    return {std::move(name), std::move(expr), false, SQL_VARCHAR, std::nullopt, 0, nullable, CType::Char, time_settings};
+    ResultCase result{std::move(name), std::move(expr), false, SQL_VARCHAR, std::nullopt, 0, nullable, CType::Char, time_settings};
+    result.probe = true;
+    return result;
+}
+
+// Variant, Dynamic and JSON are read as SQL_VARCHAR, as every type that the catalog does not have (ODBCDriver2).
+ResultCase newer_type(std::string name, std::string expr) {
+    ResultCase result{std::move(name), std::move(expr), false, SQL_VARCHAR, std::nullopt, 0, std::nullopt, CType::Char};
+    result.probe = true;
+    return result;
 }
 
 std::vector<ResultCase> makeCases() {
@@ -166,8 +185,10 @@ std::vector<ResultCase> makeCases() {
         wide_integer("Nullable_Int128_NULL", "CAST(NULL AS Nullable(Int128))", true),
         wide_integer("UInt128_min", "toUInt128('0')"),
         wide_integer("UInt128_max", "toUInt128('340282366920938463463374607431768211455')"),
+        wide_integer("Nullable_UInt128_NULL", "CAST(NULL AS Nullable(UInt128))", true),
         wide_integer("Int256_min",  "toInt256('-57896044618658097711785492504343953926634992332820282019728792003956564819968')"),
         wide_integer("Int256_max",  "toInt256('57896044618658097711785492504343953926634992332820282019728792003956564819967')"),
+        wide_integer("Nullable_Int256_NULL", "CAST(NULL AS Nullable(Int256))", true),
         wide_integer("UInt256_min", "toUInt256('0')"),
         wide_integer("UInt256_max", "toUInt256('115792089237316195423570985008687907853269984665640564039457584007913129639935')"),
         wide_integer("Nullable_UInt256_NULL", "CAST(NULL AS Nullable(UInt256))", true),
@@ -184,31 +205,34 @@ std::vector<ResultCase> makeCases() {
         floating("Float64_min_normal", "toFloat64('2.2250738585072014e-308')",    SQL_DOUBLE, CType::Double),
         floating("Nullable_Float64_NULL", "CAST(NULL AS Nullable(Float64))",      SQL_DOUBLE, CType::Double, true),
 
-        // RowBinaryWithNamesAndTypes does not read Decimal with a precision of 19 or more (#515).
+        // RowBinaryWithNamesAndTypes does not read Decimal with a precision of 19 or more (#515), but it reads their NULL.
         decimal("Decimal32_min",  "toDecimal32('-9999999.99', 2)",            true,  9,  2),
         decimal("Decimal32_max",  "toDecimal32('9999999.99', 2)",             true,  9,  2),
-        decimal("Decimal_5_2",    "CAST('-0.01' AS Decimal(5, 2))",           true,  5,  2, false, true),
+        decimal("Decimal_5_2",    "CAST('-0.01' AS Decimal(5, 2))",           true,  5,  2),
         decimal("Nullable_Decimal32_NULL", "CAST(NULL AS Nullable(Decimal(9, 2)))", true, 9, 2, true),
         decimal("Decimal64_min",  "toDecimal64('-99999999999999.9999', 4)",   true,  18, 4),
         decimal("Decimal64_max",  "toDecimal64('99999999999999.9999', 4)",    true,  18, 4),
         decimal("Nullable_Decimal64_NULL", "CAST(NULL AS Nullable(Decimal(18, 4)))", true, 18, 4, true),
         decimal("Decimal128_min", "toDecimal128('-99999999999999999999999999.999999999999', 12)", false, 38, 12),
         decimal("Decimal128_max", "toDecimal128('99999999999999999999999999.999999999999', 12)",  false, 38, 12),
-        decimal("Nullable_Decimal128_NULL", "CAST(NULL AS Nullable(Decimal(38, 12)))", false, 38, 12, true),
+        decimal("Nullable_Decimal128_NULL", "CAST(NULL AS Nullable(Decimal(38, 12)))", true, 38, 12, true),
         decimal("Decimal256_min", "toDecimal256('-" + decimal256 + "', 20)", false, 76, 20),
         decimal("Decimal256_max", "toDecimal256('" + decimal256 + "', 20)",  false, 76, 20),
-        decimal("Nullable_Decimal256_NULL", "CAST(NULL AS Nullable(Decimal(76, 20)))", false, 76, 20, true),
+        decimal("Nullable_Decimal256_NULL", "CAST(NULL AS Nullable(Decimal(76, 20)))", true, 76, 20, true),
 
         // ODBC "SQL to C: Bit": the text of a SQL_BIT value is "0" or "1".
         {"Bool_true",  "CAST(true AS Bool)",  false, SQL_BIT, 1, 0, false, CType::Bit, {}, "1"},
         {"Bool_false", "CAST(false AS Bool)", false, SQL_BIT, 1, 0, false, CType::Bit, {}, "0"},
-        {"Nullable_Bool_NULL", "CAST(NULL AS Nullable(Bool))", false, SQL_BIT, 1, 0, true, CType::Bit},
+        {"Nullable_Bool_NULL", "CAST(NULL AS Nullable(Bool))", true, SQL_BIT, 1, 0, true, CType::Bit},
 
         string_case("String_empty",          "''",                             ""),
         string_case("String",                "'abc'",                          "abc"),
         string_case("Nullable_String",       "toNullable('abc')",              "abc", true),
         string_case("Nullable_String_NULL",  "CAST(NULL AS Nullable(String))", std::nullopt, true),
         string_case("LowCardinality_String", "toLowCardinality('abc')",        "abc"),
+        // LowCardinality(Nullable(String)): RowBinaryWithNamesAndTypes does not read it (#515), and the driver reports
+        // it as not nullable (#487), so only the NULL value is checked.
+        text_only("LowCardinality_Nullable_String_NULL", "CAST(NULL AS LowCardinality(Nullable(String)))", false, std::nullopt),
         // A FixedString(N) value has N bytes, padded with zero bytes (ClickHouse "FixedString(N)"); toString() removes
         // the padding, so the padded value has its own expected text.
         {"FixedString",         "toFixedString('abc', 3)", true, SQL_VARCHAR, 3, 0, false, CType::Char, {}, "abc"},
@@ -232,7 +256,7 @@ std::vector<ResultCase> makeCases() {
         {"Nullable_Date_NULL", "CAST(NULL AS Nullable(Date))", true, SQL_TYPE_DATE, 10, 0, true, CType::Date},
         {"Date32_min", "toDate32('1900-01-01')", false, SQL_TYPE_DATE, 10, 0, false, CType::Date},
         {"Date32_max", "toDate32('2299-12-31')", false, SQL_TYPE_DATE, 10, 0, false, CType::Date},
-        {"Nullable_Date32_NULL", "CAST(NULL AS Nullable(Date32))", false, SQL_TYPE_DATE, 10, 0, true, CType::Date},
+        {"Nullable_Date32_NULL", "CAST(NULL AS Nullable(Date32))", true, SQL_TYPE_DATE, 10, 0, true, CType::Date},
 
         datetime("DateTime_min", "toDateTime('1970-01-01 00:00:00', 'UTC')"),
         datetime("DateTime_max", "toDateTime('2106-02-07 06:28:15', 'UTC')"),
@@ -246,10 +270,10 @@ std::vector<ResultCase> makeCases() {
         timestamp("DateTime64_3_min", "toDateTime64('1900-01-01 00:00:00.000', 3, 'UTC')", false, 3),
         timestamp("DateTime64_3_max", "toDateTime64('2299-12-31 23:59:59.999', 3, 'UTC')", false, 3),
         timestamp("DateTime64_3_TZ",  "toDateTime64('2020-03-25 12:11:22.123', 3, 'Asia/Kathmandu')", false, 3),
-        timestamp("Nullable_DateTime64_3_NULL", "CAST(NULL AS Nullable(DateTime64(3, 'UTC')))", false, 3, true),
+        timestamp("Nullable_DateTime64_3_NULL", "CAST(NULL AS Nullable(DateTime64(3, 'UTC')))", true, 3, true),
         timestamp("DateTime64_6_min", "toDateTime64('1900-01-01 00:00:00.000000', 6, 'UTC')", false, 6),
         timestamp("DateTime64_6_max", "toDateTime64('2299-12-31 23:59:59.999999', 6, 'UTC')", false, 6),
-        timestamp("Nullable_DateTime64_6_NULL", "CAST(NULL AS Nullable(DateTime64(6, 'UTC')))", false, 6, true),
+        timestamp("Nullable_DateTime64_6_NULL", "CAST(NULL AS Nullable(DateTime64(6, 'UTC')))", true, 6, true),
         timestamp("DateTime64_9_min", "toDateTime64('1900-01-01 00:00:00.000000000', 9, 'UTC')", false, 9),
         timestamp("DateTime64_9_epoch", "toDateTime64('1970-01-01 00:00:00.000000001', 9, 'UTC')", true, 9),
         timestamp("DateTime64_9_max", "toDateTime64('2262-04-11 23:47:16.854775807', 9, 'UTC')", true, 9),
@@ -280,6 +304,13 @@ std::vector<ResultCase> makeCases() {
         text_only("Map_empty",            "CAST(map() AS Map(String, Int32))"),
         text_only("Map",                  "map('a', toInt32(1), 'b', toInt32(2))"),
         text_only("Tuple",                "tuple(toInt32(1), 'a')"),
+
+        newer_type("Variant",             "CAST(toUInt8(1) AS Variant(String, UInt8))"),
+        newer_type("Dynamic",             "CAST('a' AS Dynamic)"),
+        newer_type("JSON",                "CAST('{\"a\":1}' AS JSON)"),
+
+        // NULL alone is a Nullable(Nothing) column.
+        {"NULL", "NULL", true, std::nullopt, std::nullopt, 0, true, CType::Char},
     };
 }
 
@@ -348,7 +379,7 @@ std::optional<T> parseNumber(const std::string & text) {
         value = std::strtof(text.c_str(), &end);
     else
         value = std::strtod(text.c_str(), &end);
-    if (text.empty() || end != text.c_str() + text.size())
+    if (text.empty() || std::isspace(static_cast<unsigned char>(text.front())) || end != text.c_str() + text.size())
         return std::nullopt;
     return value;
 }
@@ -359,9 +390,9 @@ std::string toLower(std::string text) {
     return text;
 }
 
-// True when the local time of the process is UTC, in winter and in summer.
+// True when the local time of the process is UTC, in winter and in summer (2026-01-15 and 2026-07-15).
 bool localTimeIsUtc() {
-    for (const std::time_t time : {std::time_t{0}, std::time_t{15638400}}) {
+    for (const std::time_t time : {std::time_t{1768435200}, std::time_t{1784073600}}) {
         std::tm local{};
         std::tm utc{};
 #ifdef _win_
@@ -377,26 +408,48 @@ bool localTimeIsUtc() {
     return true;
 }
 
+// "-.01" and "-0.01" are the same SQL_DECIMAL text.
+std::string withLeadingZero(const std::string & text) {
+    const std::size_t digits = (!text.empty() && text.front() == '-' ? 1 : 0);
+    if (text.size() > digits && text[digits] == '.')
+        return text.substr(0, digits) + "0" + text.substr(digits);
+    return text;
+}
+
+// Computed at static initialization, before any test changes TZ.
+const bool machine_local_time_is_utc = localTimeIsUtc();
+
+// True when the error of the probe query of a case says that the server does not know the type or its setting
+// (the Cloud service may not support Time, and older servers may not have Variant, Dynamic or JSON).
+bool typeIsUnsupported(const std::exception & probe_error) {
+    const std::string message = probe_error.what();
+    for (const auto * code : {"UNKNOWN_SETTING", "UNKNOWN_TYPE", "ILLEGAL_COLUMN", "SUPPORT_IS_DISABLED"})
+        if (message.find(code) != std::string::npos)
+            return true;
+    return false;
+}
+
 } // namespace
 
 class ResultFormat
     : public ClientTestWithParamBase<ResultParams>
 {
+public:
+    using Base = ClientTestWithParamBase<ResultParams>;
+    explicit ResultFormat()
+        : Base(/*skip_connect = */true) {}
+
 protected:
     virtual void SetUp() override {
-        ClientTestWithParamBase<ResultParams>::SetUp();
+        Base::SetUp();
 
-        // The local time zone of the machine, before the test changes TZ.
-#ifdef _win_
-        _tzset();
-#else
-        tzset();
-#endif
-        static const bool machine_local_time_is_utc = localTimeIsUtc();
-        local_time_is_utc = machine_local_time_is_utc;
+        // The expected column sizes and SQL types assume these values, which are the defaults (README).
+        const auto & dsn = TestEnvironment::getInstance().getDSN();
+        connect("DSN=" + dsn + ";HugeIntAsString=off;StringMaxLength=16777215");
 
         // RowBinaryWithNamesAndTypes gives date and time values in the local time zone (README, `default_format`).
         orig_local_tz = get_env_var("TZ");
+        tz_changed = true;
         setEnvVar("TZ", "UTC");
 #ifdef _win_
         _putenv_s("TZ", "UTC");
@@ -407,21 +460,23 @@ protected:
     }
 
     virtual void TearDown() override {
-        setEnvVar("TZ", orig_local_tz);
+        if (tz_changed) {
+            setEnvVar("TZ", orig_local_tz);
 #ifdef _win_
-        _putenv_s("TZ", orig_local_tz.value_or("").c_str());
-        _tzset();
+            _putenv_s("TZ", orig_local_tz.value_or("").c_str());
+            _tzset();
 #else
-        tzset();
+            tzset();
 #endif
-        ClientTestWithParamBase<ResultParams>::TearDown();
+        }
+        Base::TearDown();
     }
 
-    // Reads the column as SQL_C_CHAR. std::nullopt is SQL_NULL_DATA.
-    std::optional<std::string> getCharData(SQLUSMALLINT column) {
+    // Reads the column as SQL_C_CHAR (or SQL_C_DEFAULT, for a character column). std::nullopt is SQL_NULL_DATA.
+    std::optional<std::string> getCharData(SQLUSMALLINT column, SQLSMALLINT c_type = SQL_C_CHAR) {
         char buffer[512] = {};
         SQLLEN indicator = 0;
-        const auto rc = ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetData(hstmt, column, SQL_C_CHAR, buffer, sizeof(buffer), &indicator));
+        const auto rc = ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetData(hstmt, column, c_type, buffer, sizeof(buffer), &indicator));
         EXPECT_EQ(rc, SQL_SUCCESS) << extract_diagnostics(hstmt, SQL_HANDLE_STMT);
         if (indicator == SQL_NULL_DATA)
             return std::nullopt;
@@ -445,10 +500,9 @@ protected:
     }
 
     template <typename T>
-    void checkInteger(SQLSMALLINT c_type, const std::optional<std::string> & expected) {
+    void checkInteger(SQLUSMALLINT column, SQLSMALLINT c_type, const std::optional<std::string> & expected) {
         T value{};
-        const bool not_null = getData(3, c_type, value);
-        ASSERT_EQ(not_null, expected.has_value());
+        ASSERT_EQ(getData(column, c_type, value), expected.has_value());
         if (!expected)
             return;
         if constexpr (std::is_signed_v<T>)
@@ -457,8 +511,84 @@ protected:
             EXPECT_EQ(static_cast<unsigned long long>(value), std::stoull(*expected));
     }
 
+    template <typename T>
+    void checkFloat(SQLUSMALLINT column, SQLSMALLINT c_type, const std::optional<std::string> & expected) {
+        T value = 0;
+        ASSERT_EQ(getData(column, c_type, value), expected.has_value());
+        if (expected)
+            EXPECT_EQ(std::optional<T>{value}, parseNumber<T>(*expected));
+    }
+
+    template <typename T>
+    void checkStruct(SQLUSMALLINT column, SQLSMALLINT c_type, const std::optional<std::string> & expected, T (* parse)(const std::string &)) {
+        T value{};
+        ASSERT_EQ(getData(column, c_type, value), expected.has_value());
+        if (expected)
+            EXPECT_EQ(value, parse(*expected));
+    }
+
+    void checkGuid(SQLUSMALLINT column, SQLSMALLINT c_type, const std::optional<std::string> & expected) {
+        SQLGUID value{};
+        ASSERT_EQ(getData(column, c_type, value), expected.has_value());
+        if (!expected)
+            return;
+        const auto guid = parseGuid(*expected);
+        EXPECT_EQ(value.Data1, guid.Data1);
+        EXPECT_EQ(value.Data2, guid.Data2);
+        EXPECT_EQ(value.Data3, guid.Data3);
+        EXPECT_EQ(std::memcmp(value.Data4, guid.Data4, sizeof(value.Data4)), 0);
+    }
+
+    // Reads the value as its default C type (ODBC "Default C data types"): with that C type given (`use_default` false),
+    // or with SQL_C_DEFAULT. `expected` is the server's text of the value.
+    void checkDefaultCType(SQLUSMALLINT column, CType c_type, bool use_default, const std::optional<std::string> & expected) {
+        const auto c = [use_default] (SQLSMALLINT type) { return (use_default ? SQLSMALLINT{SQL_C_DEFAULT} : type); };
+        switch (c_type) {
+            case CType::Char:      break;
+            case CType::Bit:       checkInteger<SQLCHAR>(column, c(SQL_C_BIT), expected); break;
+            case CType::STinyInt:  checkInteger<SQLSCHAR>(column, c(SQL_C_STINYINT), expected); break;
+            case CType::UTinyInt:  checkInteger<SQLCHAR>(column, c(SQL_C_UTINYINT), expected); break;
+            case CType::SShort:    checkInteger<SQLSMALLINT>(column, c(SQL_C_SSHORT), expected); break;
+            case CType::UShort:    checkInteger<SQLUSMALLINT>(column, c(SQL_C_USHORT), expected); break;
+            case CType::SLong:     checkInteger<SQLINTEGER>(column, c(SQL_C_SLONG), expected); break;
+            case CType::SBigInt:   checkInteger<SQLBIGINT>(column, c(SQL_C_SBIGINT), expected); break;
+            case CType::UBigInt:   checkInteger<SQLUBIGINT>(column, c(SQL_C_UBIGINT), expected); break;
+            case CType::Float:     checkFloat<SQLREAL>(column, c(SQL_C_FLOAT), expected); break;
+            case CType::Double:    checkFloat<SQLDOUBLE>(column, c(SQL_C_DOUBLE), expected); break;
+            case CType::Date:      checkStruct<SQL_DATE_STRUCT>(column, c(SQL_C_TYPE_DATE), expected, parseDate); break;
+            case CType::Time:      checkStruct<SQL_TIME_STRUCT>(column, c(SQL_C_TYPE_TIME), expected, parseTime); break;
+            case CType::Timestamp: checkStruct<SQL_TIMESTAMP_STRUCT>(column, c(SQL_C_TYPE_TIMESTAMP), expected, parseTimestamp); break;
+            case CType::Guid:      checkGuid(column, c(SQL_C_GUID), expected); break;
+        }
+    }
+
+    void checkText(const ResultCase & type_case, const std::optional<std::string> & actual, const std::optional<std::string> & server_text) {
+        if (!server_text) {
+            EXPECT_FALSE(actual.has_value()) << "SQL_C_CHAR: " << *actual;
+            return;
+        }
+        ASSERT_TRUE(actual.has_value()) << "SQL_C_CHAR: SQL_NULL_DATA, server: " << *server_text;
+        const auto expected = type_case.text.value_or(*server_text);
+        if (type_case.numeric_text && type_case.c_type == CType::Float) {
+            const auto expected_number = parseNumber<float>(expected);
+            ASSERT_TRUE(expected_number.has_value()) << expected;
+            EXPECT_EQ(parseNumber<float>(*actual), expected_number) << "SQL_C_CHAR: " << *actual;
+        }
+        else if (type_case.numeric_text) {
+            const auto expected_number = parseNumber<double>(expected);
+            ASSERT_TRUE(expected_number.has_value()) << expected;
+            EXPECT_EQ(parseNumber<double>(*actual), expected_number) << "SQL_C_CHAR: " << *actual;
+        }
+        else if (type_case.decimal_text)
+            EXPECT_EQ(withLeadingZero(*actual), withLeadingZero(expected));
+        else if (type_case.c_type == CType::Guid)
+            EXPECT_EQ(toLower(*actual), toLower(expected)); // ODBC does not define the case of the hexadecimal digits
+        else
+            EXPECT_EQ(*actual, expected);
+    }
+
     std::optional<std::string> orig_local_tz{};
-    bool local_time_is_utc = true;
+    bool tz_changed = false;
 };
 
 TEST_P(ResultFormat, GetData) {
@@ -467,17 +597,18 @@ TEST_P(ResultFormat, GetData) {
 #ifdef _win_
     // The driver has its own C runtime on Windows, so the TZ of the test does not reach it.
     const bool date_or_time = (type_case.c_type == CType::Date || type_case.c_type == CType::Timestamp);
-    if (format == row_binary && date_or_time && !local_time_is_utc)
+    if (format == row_binary && date_or_time && !machine_local_time_is_utc)
         GTEST_SKIP() << "RowBinaryWithNamesAndTypes gives the local time, and the local time zone is not UTC";
 #endif
 
-    if (!type_case.settings.empty()) {
-        // Time and Time64 need a server that supports them (the Cloud service may not).
+    if (type_case.probe) {
         try {
-            singleStringQuery("SELECT toString(CAST('00:00:00' AS Time))" + type_case.settings);
+            singleStringQuery("SELECT toTypeName(" + type_case.expr + ")" + type_case.settings);
         }
         catch (const std::exception & ex) {
-            GTEST_SKIP() << "The server does not support Time: " << ex.what();
+            if (!typeIsUnsupported(ex))
+                throw;
+            GTEST_SKIP() << "The server does not support the type: " << ex.what();
         }
     }
 
@@ -485,10 +616,13 @@ TEST_P(ResultFormat, GetData) {
     const bool to_local_tz = (format == row_binary && type_case.c_type == CType::Timestamp);
     const std::string server_text = (to_local_tz ? "toString(toTimeZone(v, 'UTC'))" : "toString(v)");
 
-    // Column 1: the server's text of the value, column 2: the value (read as SQL_C_CHAR),
-    // column 3: the same value (read as the default C type). SQLGetData reads them in this order.
+    // Columns, read with SQLGetData in this order:
+    // 1. the server's text of the value; 2. the value, as SQL_C_CHAR; 3. the same value, as its default C type;
+    // 4. the same value, as SQL_C_DEFAULT; 5. and 6. whether the value is NULL and the length of its text, as
+    // integers, to check the text of column 1 with another conversion of the driver.
     auto query = fromUTF8<PTChar>(
-        "SELECT " + server_text + " AS s, " + type_case.expr + " AS v, v AS v2 FORMAT " + format + type_case.settings);
+        "SELECT " + server_text + " AS s, " + type_case.expr + " AS v, v AS v2, v AS v3, CAST(isNull(v) AS UInt8) AS n, "
+        "CAST(length(ifNull(" + server_text + ", '')) AS Int64) AS s_length FORMAT " + format + type_case.settings);
     ODBC_CALL_ON_STMT_THROW(hstmt, SQLExecDirect(hstmt, ptcharCast(query.data()), SQL_NTS));
 
     {
@@ -515,101 +649,31 @@ TEST_P(ResultFormat, GetData) {
 
     const auto server_value = getCharData(1);
     const auto actual_text = getCharData(2);
+    EXPECT_EQ(server_value.has_value(), !expectsNull(type_case));
+    checkText(type_case, actual_text, server_value);
 
     // The value as the default C type, compared with the server's text of the value.
     std::optional<std::string> expected_value = server_value;
     if (type_case.c_type == CType::Bit && server_value)
         expected_value = (*server_value == "true" ? "1" : "0");
-    std::function<void()> check_default_c_type;
-    switch (type_case.c_type) {
-        case CType::Char:      break;
-        case CType::Bit:       check_default_c_type = [&] { checkInteger<SQLCHAR>(SQL_C_BIT, expected_value); }; break;
-        case CType::STinyInt:  check_default_c_type = [&] { checkInteger<SQLSCHAR>(SQL_C_STINYINT, expected_value); }; break;
-        case CType::UTinyInt:  check_default_c_type = [&] { checkInteger<SQLCHAR>(SQL_C_UTINYINT, expected_value); }; break;
-        case CType::SShort:    check_default_c_type = [&] { checkInteger<SQLSMALLINT>(SQL_C_SSHORT, expected_value); }; break;
-        case CType::UShort:    check_default_c_type = [&] { checkInteger<SQLUSMALLINT>(SQL_C_USHORT, expected_value); }; break;
-        case CType::SLong:     check_default_c_type = [&] { checkInteger<SQLINTEGER>(SQL_C_SLONG, expected_value); }; break;
-        case CType::SBigInt:   check_default_c_type = [&] { checkInteger<SQLBIGINT>(SQL_C_SBIGINT, expected_value); }; break;
-        case CType::UBigInt:   check_default_c_type = [&] { checkInteger<SQLUBIGINT>(SQL_C_UBIGINT, expected_value); }; break;
-        case CType::Float:
-            check_default_c_type = [&] {
-                SQLREAL value = 0;
-                ASSERT_EQ(getData(3, SQL_C_FLOAT, value), expected_value.has_value());
-                if (expected_value)
-                    EXPECT_EQ(std::optional<float>{value}, parseNumber<float>(*expected_value));
-            };
-            break;
-        case CType::Double:
-            check_default_c_type = [&] {
-                SQLDOUBLE value = 0;
-                ASSERT_EQ(getData(3, SQL_C_DOUBLE, value), expected_value.has_value());
-                if (expected_value)
-                    EXPECT_EQ(std::optional<double>{value}, parseNumber<double>(*expected_value));
-            };
-            break;
-        case CType::Date:
-            check_default_c_type = [&] {
-                SQL_DATE_STRUCT value{};
-                ASSERT_EQ(getData(3, SQL_C_TYPE_DATE, value), expected_value.has_value());
-                if (expected_value)
-                    EXPECT_EQ(value, parseDate(*expected_value));
-            };
-            break;
-        case CType::Time:
-            check_default_c_type = [&] {
-                SQL_TIME_STRUCT value{};
-                ASSERT_EQ(getData(3, SQL_C_TYPE_TIME, value), expected_value.has_value());
-                if (expected_value)
-                    EXPECT_EQ(value, parseTime(*expected_value));
-            };
-            break;
-        case CType::Timestamp:
-            check_default_c_type = [&] {
-                SQL_TIMESTAMP_STRUCT value{};
-                ASSERT_EQ(getData(3, SQL_C_TYPE_TIMESTAMP, value), expected_value.has_value());
-                if (expected_value)
-                    EXPECT_EQ(value, parseTimestamp(*expected_value));
-            };
-            break;
-        case CType::Guid:
-            check_default_c_type = [&] {
-                SQLGUID value{};
-                ASSERT_EQ(getData(3, SQL_C_GUID, value), expected_value.has_value());
-                if (expected_value) {
-                    const auto expected = parseGuid(*expected_value);
-                    EXPECT_EQ(value.Data1, expected.Data1);
-                    EXPECT_EQ(value.Data2, expected.Data2);
-                    EXPECT_EQ(value.Data3, expected.Data3);
-                    EXPECT_EQ(std::memcmp(value.Data4, expected.Data4, sizeof(value.Data4)), 0);
-                }
-            };
-            break;
-    }
+    checkDefaultCType(3, type_case.c_type, false, expected_value);
 
-    if (check_default_c_type)
-        check_default_c_type();
+    // SQL_C_DEFAULT: an unsigned integer column is read as a signed C type, not as the unsigned C type that ODBC
+    // defines, so that read is not checked.
+    const bool unsigned_integer = (type_case.c_type == CType::UTinyInt || type_case.c_type == CType::UShort || type_case.c_type == CType::UBigInt);
+    // A character column of an unknown SQL type (Time beyond a day, #643; the 128-bit and 256-bit integers, #418) is not read
+    // as SQL_C_DEFAULT either.
+    if (type_case.c_type == CType::Char && type_case.sql_type)
+        checkText(type_case, getCharData(4, SQL_C_DEFAULT), server_value);
+    else if (!unsigned_integer)
+        checkDefaultCType(4, type_case.c_type, true, expected_value);
 
-    if (!server_value) {
-        EXPECT_FALSE(actual_text.has_value()) << "SQL_C_CHAR: " << *actual_text;
-        return;
-    }
-
-    ASSERT_TRUE(actual_text.has_value()) << "SQL_C_CHAR: SQL_NULL_DATA, server: " << *server_value;
-    const auto expected_text = type_case.text.value_or(*server_value);
-    if (type_case.numeric_text && type_case.c_type == CType::Float) {
-        const auto expected_number = parseNumber<float>(expected_text);
-        ASSERT_TRUE(expected_number.has_value()) << expected_text;
-        EXPECT_EQ(parseNumber<float>(*actual_text), expected_number) << "SQL_C_CHAR: " << *actual_text;
-    }
-    else if (type_case.numeric_text) {
-        const auto expected_number = parseNumber<double>(expected_text);
-        ASSERT_TRUE(expected_number.has_value()) << expected_text;
-        EXPECT_EQ(parseNumber<double>(*actual_text), expected_number) << "SQL_C_CHAR: " << *actual_text;
-    }
-    else if (type_case.c_type == CType::Guid)
-        EXPECT_EQ(toLower(*actual_text), toLower(expected_text)); // ODBC does not define the case of the hexadecimal digits
-    else
-        EXPECT_EQ(*actual_text, expected_text);
+    SQLCHAR is_null = 2;
+    ASSERT_TRUE(getData(5, SQL_C_UTINYINT, is_null));
+    EXPECT_EQ(is_null, expectsNull(type_case) ? 1 : 0);
+    SQLBIGINT server_text_length = -1;
+    ASSERT_TRUE(getData(6, SQL_C_SBIGINT, server_text_length));
+    EXPECT_EQ(static_cast<SQLBIGINT>(server_value.value_or("").size()), server_text_length);
 }
 
 INSTANTIATE_TEST_SUITE_P(
