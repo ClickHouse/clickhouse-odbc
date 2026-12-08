@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -92,14 +93,17 @@ namespace {
 
 // The length that SQLGetConnectAttr reports for a truncated value, or for a NULL ValuePtr.
 // Between an ANSI application and the ANSI driver, the Windows Driver Manager does not pass the length of the driver
-// through in these two cases: for a 7-byte value it reports 14, the length of the value in UTF-16. With a buffer that
-// is large enough, it reports the length of the driver (CurrentCatalogIsTheDatabaseOfTheConnection). The driver
-// calculates the length in the same way for each buffer size, and unixODBC passes it through unchanged, so the exact
-// length is checked there.
-void expectTruncatedLength(SQLINTEGER length, SQLINTEGER full_length)
+// through in these two cases: for the 7-byte value "default" it reports 14, the length of the value in UTF-16. With a
+// buffer that is large enough, it reports the length of the driver (CurrentCatalogIsTheDatabaseOfTheConnection). The
+// driver calculates the length in the same way for each buffer size, and unixODBC passes it through unchanged, so the
+// exact length is checked there.
+void expectTruncatedLength(SQLINTEGER length, const std::string & value)
 {
+    const auto full_length = static_cast<SQLINTEGER>(fromUTF8<PTChar>(value).size() * sizeof(PTChar));
 #if defined(_win_) && !defined(UNICODE)
-    EXPECT_GE(length, full_length);
+    const auto utf16_length = static_cast<SQLINTEGER>(fromUTF8<char16_t>(value).size() * sizeof(char16_t));
+    EXPECT_TRUE(length == full_length || length == utf16_length)
+        << "length: " << length << ", expected: " << full_length << " or " << utf16_length;
 #else
     EXPECT_EQ(length, full_length);
 #endif
@@ -112,21 +116,24 @@ TEST_F(ConnectionAttributesTest, CurrentCatalogTruncated)
     const auto server_database = singleStringQuery("SELECT currentDatabase()");
     ASSERT_TRUE(server_database.has_value());
     const auto database = fromUTF8<PTChar>(*server_database);
-    ASSERT_GE(database.size(), 3u);
-    const auto full_length = static_cast<SQLINTEGER>(database.size() * sizeof(PTChar));
+    ASSERT_FALSE(database.empty());
 
+    // A buffer of at most the length of the value, in characters: the value and its null-termination character do
+    // not fit.
+    const auto buffer_size = std::min<std::size_t>(database.size(), 3);
     PTChar small_buffer[3] = {'x', 'x', 'x'};
     SQLINTEGER length = -1;
-    ASSERT_EQ(SQLGetConnectAttr(hdbc, SQL_ATTR_CURRENT_CATALOG, small_buffer, sizeof(small_buffer), &length),
-        SQL_SUCCESS_WITH_INFO);
+    ASSERT_EQ(SQLGetConnectAttr(hdbc, SQL_ATTR_CURRENT_CATALOG, small_buffer,
+        static_cast<SQLINTEGER>(buffer_size * sizeof(PTChar)), &length), SQL_SUCCESS_WITH_INFO);
     EXPECT_EQ(getSqlState(SQL_HANDLE_DBC, hdbc), "01004");
-    expectTruncatedLength(length, full_length);
+    expectTruncatedLength(length, *server_database);
     EXPECT_EQ(std::basic_string<PTChar>(small_buffer, std::size(small_buffer)),
-        database.substr(0, 2) + std::basic_string<PTChar>(1, PTChar{}));
+        database.substr(0, buffer_size - 1) + std::basic_string<PTChar>(1, PTChar{})
+            + std::basic_string<PTChar>(std::size(small_buffer) - buffer_size, 'x'));
 
     length = -1;
     ASSERT_TRUE(SQL_SUCCEEDED(SQLGetConnectAttr(hdbc, SQL_ATTR_CURRENT_CATALOG, nullptr, 0, &length)));
-    expectTruncatedLength(length, full_length);
+    expectTruncatedLength(length, *server_database);
 }
 
 /***********************************************************************************************************************
@@ -166,6 +173,16 @@ TEST_P(MetadataIdTest, SetThenGet)
     result = 0xDEADBEEF;
     ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetConnectAttr(hdbc, SQL_ATTR_METADATA_ID, &result, 0, nullptr));
     EXPECT_EQ(result, value);
+
+    // Each later set on the connection changes the value: to the other value, and back.
+    const SQLUINTEGER other = (value == SQL_TRUE ? SQL_FALSE : SQL_TRUE);
+    for (const SQLUINTEGER next : {other, value}) {
+        ODBC_CALL_ON_DBC_THROW(hdbc, SQLSetConnectAttr(
+            hdbc, SQL_ATTR_METADATA_ID, reinterpret_cast<SQLPOINTER>(static_cast<std::uintptr_t>(next)), 0));
+        result = 0xDEADBEEF;
+        ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetConnectAttr(hdbc, SQL_ATTR_METADATA_ID, &result, 0, nullptr));
+        EXPECT_EQ(result, next);
+    }
 }
 
 INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, MetadataIdTest,
@@ -369,7 +386,8 @@ INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, EndTranTest,
 /***********************************************************************************************************************
  * Environment attributes. The Driver Manager answers SQLGetEnvAttr and SQLSetEnvAttr itself. Of the attributes below,
  * only SQL_ATTR_ODBC_VERSION reaches the driver: the Driver Manager sets it in the driver's environment when the
- * application connects.
+ * application connects. The driver's behavior differs only between ODBC 2 and ODBC 3.x, so the test cannot tell
+ * SQL_OV_ODBC3 and SQL_OV_ODBC3_80 apart in the driver.
  ***********************************************************************************************************************
  * 1. SQL_ATTR_ODBC_VERSION: with SQL_OV_ODBC3 and SQL_OV_ODBC3_80, "the CatalogName argument in a call to SQLTables
  *    accepts a search pattern"; with SQL_OV_ODBC2, it "does not accept a search pattern".
@@ -464,9 +482,19 @@ TEST_P(OdbcVersionTest, ReachesTheDriver)
     connect();
     EXPECT_EQ(getEnvAttr(SQL_ATTR_ODBC_VERSION), odbc_version);
 
-    const std::set<std::pair<std::string, std::string>> system_one = {{"system", "one"}};
-    EXPECT_EQ(tables("system"), system_one);
-    EXPECT_EQ(tables("syst_m"), (odbc_version == SQLINTEGER{SQL_OV_ODBC2} ? decltype(system_one){} : system_one));
+    const std::pair<std::string, std::string> system_one = {"system", "one"};
+    const std::set<std::pair<std::string, std::string>> system_tables = tables("system");
+    EXPECT_EQ(system_tables, decltype(system_tables){system_one});
+
+    // Another database can match the pattern too: ODBC 3.x must give system.one, ODBC 2 only a database that has
+    // the literal name.
+    const auto pattern_tables = tables("syst_m");
+    if (odbc_version == SQLINTEGER{SQL_OV_ODBC2}) {
+        for (const auto & [catalog, table] : pattern_tables)
+            EXPECT_EQ(catalog, "syst_m") << table;
+    } else {
+        EXPECT_EQ(pattern_tables.count(system_one), 1u);
+    }
 }
 
 const SQLINTEGER odbc_versions[] = {
