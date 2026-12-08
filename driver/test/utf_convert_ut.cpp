@@ -198,6 +198,7 @@ INSTANTIATE_TEST_SUITE_P(UnpairedSurrogates, EncodeUTF16,
         { { 'a', 0xD800, 'b' }, "61EFBFBD62" },
         { { 'a', 0xDC00, 'b' }, "61EFBFBD62" },
         { { 0xDC00, 0xD800 }, "EFBFBDEFBFBD" },
+        { { 0xD800, 0xE000 }, "EFBFBDEE8080" },
         { { 0xD800, 0xD800, 0xDC00 }, "EFBFBDF0908080" },
         { { 0xD800, 0xDC00, 0xDC00 }, "F0908080EFBFBD" }
     })
@@ -246,6 +247,28 @@ INSTANTIATE_TEST_SUITE_P(All, EncodeUTF32,
 TEST(UTFConvert, WideToUTF8) {
     const std::wstring src = L"a\u00E9\u6F22\U0001F600";
     EXPECT_EQ(utf::wideToUTF8(src.data(), src.size()), fromHex("61C3A9E6BCA2F09F9880"));
+}
+
+// The UTF-8 encoder writes into a 1 KiB block and appends each full block to the result. A code point of each
+// UTF-8 length, at each position near the end of the first block, comes out whole.
+TEST(UTFConvert, EncodeAcrossBlockBoundary) {
+    const std::vector<std::tuple<char32_t, std::string>> characters = {
+        { 0x00E9, "C3A9" },
+        { 0x6F22, "E6BCA2" },
+        { 0x1F600, "F09F9880" },
+    };
+
+    for (const auto & [code_point, hex] : characters) {
+        for (std::size_t prefix = 1000; prefix <= 1040; ++prefix) {
+            SCOPED_TRACE("UTF-8 " + hex + " after " + std::to_string(prefix) + " ASCII characters");
+            const std::u32string code_points = std::u32string(prefix, U'a') + code_point + U'b';
+            const std::string expected = std::string(prefix, 'a') + fromHex(hex) + "b";
+
+            const auto utf16 = encodeUTF16(code_points);
+            EXPECT_EQ(utf::utf16ToUTF8(utf16.data(), utf16.size()), expected);
+            EXPECT_EQ(utf::utf32ToUTF8(code_points.data(), code_points.size()), expected);
+        }
+    }
 }
 
 #if !defined(WORKAROUND_USE_ICU)
