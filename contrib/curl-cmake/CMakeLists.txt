@@ -16,6 +16,8 @@
 #    CURL_CA_FALLBACK=ON) or Schannel. New HAVE_* checks that curl added must be reviewed, and so
 #    must macros that curl renamed or removed: a macro that curl no longer reads does not break
 #    the build. driver/test/curl_ut.cpp checks the protocols and features of the resulting library.
+#  - Raise the minimum version in driver/test/curl_ut.cpp (BundledCurl.IsNotOlderThan*) to the new
+#    release.
 
 set (CURL_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../curl")
 
