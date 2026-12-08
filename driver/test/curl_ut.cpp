@@ -23,6 +23,15 @@ std::set<std::string> toSet(const char * const * names) {
 
 } // namespace
 
+TEST(BundledCurl, IsNotOlderThan8_23_0) {
+    // contrib/curl was updated to 8.23.0 for its security fixes. An older release can still build with
+    // config/curl_config.h, or come back together with an older config, and the other tests here then
+    // still pass. curl's git sources carry the number of the next release, so a development commit that is
+    // already numbered 8.23.0 also passes.
+    EXPECT_GE(curlInfo().version_num, static_cast<unsigned int>(CURL_VERSION_BITS(8, 23, 0)))
+        << "bundled curl " << curlInfo().version;
+}
+
 TEST(BundledCurl, SupportsOnlyHttpAndHttps) {
     EXPECT_EQ(toSet(curlInfo().protocols), (std::set<std::string>{"http", "https"}));
 }
