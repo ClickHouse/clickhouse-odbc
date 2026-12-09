@@ -225,6 +225,7 @@ function (declare_odbc_test_targets libname UNICODE)
         sql_compatibility_settings_it.cpp
         connection_attributes_it.cpp
         cursor_api_it.cpp
+        descriptors_it.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
