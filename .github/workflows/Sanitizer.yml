@@ -47,15 +47,17 @@ jobs:
             build_type: RelWithDebInfo
             checker: valgrind
           # Without ICU, the driver converts Unicode in driver/utils/conversion_std.h, as on Windows.
-          # No Valgrind job: Memcheck does not see an overflow of a stack buffer, the sanitizers do.
+          # No Valgrind job without ICU: it costs about 30 runner minutes, and Memcheck does not
+          # check the bounds of stack arrays, which AddressSanitizer does. Uninitialized reads on
+          # this path are not checked.
           - os: ubuntu-24.04
             build_type: RelWithDebInfo
             checker: address
-            icu: 'OFF'
+            icu: without ICU
           - os: ubuntu-24.04
             build_type: RelWithDebInfo
             checker: undefined
-            icu: 'OFF'
+            icu: without ICU
 
     runs-on: ${{ matrix.os }}
 
@@ -107,7 +109,7 @@ jobs:
         -DSANITIZE=${{ matrix.checker != 'valgrind' && matrix.checker || '' }}
         -DBUILD_TESTING=YES
         -DCH_ODBC_TEST_TLS=ON
-        -DCH_ODBC_USE_ICU=${{ matrix.icu || 'ON' }}
+        -DCH_ODBC_USE_ICU=${{ matrix.icu == 'without ICU' && 'OFF' || 'ON' }}
 
     - name: Build
       run: >
