@@ -16,13 +16,15 @@
 // The application gives an OAuth access token of the ClickHouse Cloud identity provider
 // (`OAuthAccessToken`). The driver exchanges it for a ClickHouse JWT at the token exchange endpoint
 // of the ClickHouse Cloud API, and sends the JWT to the server as the bearer token. A ClickHouse JWT
-// is valid for a short time only (about 5 minutes), so the driver gets a new one before the current
-// one expires, and also when the server rejects it. With a refresh token (`OAuthRefreshToken`), the
-// driver also gets a new access token from the identity provider when the current one expires
-// (RFC 6749, section 6).
+// is valid for a short time only (about 5 minutes), so the driver gets a new one when the server
+// rejects it. With a refresh token (`OAuthRefreshToken`), the driver also gets a new access token
+// from the identity provider when the current one expires (RFC 6749, section 6).
+//
+// The driver does not decode the tokens: it does not read the claims of the JWT or of the access
+// token. It knows when an access token expires only from the `expires_in` of the token response.
 //
 // This follows CloudJWTProvider and JWTProvider of clickhouse-client (src/Client in the ClickHouse
-// repository), without the interactive device code login.
+// repository), without the interactive device code login, and without reading the `exp` claim.
 namespace OAuth {
 
 // The endpoints that clickhouse-client uses for a ClickHouse Cloud service.
@@ -48,10 +50,6 @@ struct JsonValue {
 // checked, but their contents are not returned. Throws std::runtime_error if the text is not valid JSON.
 std::map<std::string, JsonValue> parseJsonObject(std::string_view json);
 
-// The `exp` claim of a JWT, in seconds since the epoch. Empty if `token` is not a JWT, or has no
-// numeric `exp` claim. The signature is not checked: the value only tells when to get a new token.
-std::optional<std::int64_t> jwtExpiry(const std::string & token);
-
 // Encodes the fields as application/x-www-form-urlencoded.
 std::string formUrlEncode(const std::vector<std::pair<std::string, std::string>> & fields);
 
@@ -74,9 +72,9 @@ public:
     // needed is not set and cannot be deduced from the host, or is not allowed.
     explicit TokenProvider(Settings settings);
 
-    // Returns a ClickHouse JWT that is valid for at least 30 more seconds, as far as the driver
-    // can tell. Gets a new one if necessary. Throws SqlException with SQLSTATE 28000 if the
-    // identity provider or the token exchange endpoint rejects the tokens.
+    // Returns the ClickHouse JWT. Gets a new one if there is none, e.g. after invalidateJWT().
+    // Throws SqlException with SQLSTATE 28000 if the identity provider or the token exchange
+    // endpoint rejects the tokens.
     std::string getJWT();
 
     // Forgets the ClickHouse JWT, after the server rejected it.
@@ -100,12 +98,11 @@ private:
     std::shared_ptr<HttpSession> session;
 
     std::string access_token;
-    std::optional<std::int64_t> access_token_expires_at; // empty: not known
+    std::optional<std::int64_t> access_token_expires_at; // from `expires_in`; empty: not known
     std::string refresh_token;
     std::string refresh_error; // set when the identity provider rejected the refresh token
 
-    std::string jwt;
-    std::optional<std::int64_t> jwt_expires_at; // empty: not known, used until the server rejects it
+    std::string jwt; // used until the server rejects it
 };
 
 } // namespace OAuth

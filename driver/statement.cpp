@@ -245,10 +245,10 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
     const auto request_url = request.url;
     send_request();
 
-    // With OAuth, the server can reject the ClickHouse JWT before the driver expects it to expire
-    // (e.g. if the clocks differ). The server authenticates a request before it starts the query,
-    // so the driver can get a new JWT and send the request again, once, without running the query
-    // twice.
+    // With OAuth, the driver does not decode the ClickHouse JWT, so it does not know when the JWT
+    // expires: it uses the JWT until the server rejects it. The server authenticates a request
+    // before it starts the query, so the driver can get a new JWT and send the request again, once,
+    // without running the query twice.
     if (
         connection.oauth &&
         response->getStatus() != 200 &&
