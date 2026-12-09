@@ -10,9 +10,10 @@
 # certificate can be signed with them. The server keys are readable by everyone, so that the
 # server in the container can read them. The script replaces only the files that it writes.
 #
-# The case SystemStore needs ca.crt in the system certificate store. Because the server keys are
-# readable by everyone, add it only on a machine that only you use, and remove it after the
-# tests, as the TLS step of .github/workflows/Linux.yml does.
+# The case SystemStore needs ca.crt in the system certificate store; on Windows, every case that
+# verifies a certificate needs it, because the driver ignores CALocation there. Because the server
+# keys are readable by everyone, add it only on a machine that only you use, and remove it after the
+# tests, as the TLS steps of .github/workflows/Linux.yml and Windows.yml do.
 #
 #   ca.crt                         the test CA
 #   server.crt, server.key         signed by the test CA, for localhost and 127.0.0.1
