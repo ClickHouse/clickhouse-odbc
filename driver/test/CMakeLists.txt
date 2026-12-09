@@ -29,7 +29,8 @@ if (OS_LINUX OR OS_DARWIN)
     # The OPENSSL_NO_* macros that OpenSSL's Configure makes by default: for the features of `our %disabled`
     # (`"<name>" => "default"`) and the features that those disable in turn (the entries of `@disable_cascades`
     # with a quoted name and quoted names in the list), except the names that Configure makes no macro for (the
-    # list next to `openssl_feature_defines`). Empty if a part of Configure is not found. Not here: features that
+    # list next to `openssl_feature_defines`; a deprecated name there only gives a false failure). Empty if a part
+    # of Configure or its end is not found (the end markers occur once after their start). Not here: features that
     # Configure disables by its target logic or by a conditional cascade (`sub { ... } => [...]`), and lists
     # written as `qw()`, an array or `grep()`.
     file (READ "${PROJECT_SOURCE_DIR}/contrib/openssl/Configure" _openssl_ut_configure)
@@ -48,7 +49,7 @@ if (OS_LINUX OR OS_DARWIN)
         set (${out} "${_part}" PARENT_SCOPE)
     endfunction ()
 
-    _openssl_ut_configure_part ("our %disabled = (" ");" _openssl_ut_part)
+    _openssl_ut_configure_part ("our %disabled = (" "\n                );" _openssl_ut_part)
     string (REGEX MATCHALL "\"[a-z0-9_+.-]+\"[ \t\n]*=>[ \t\n]*\"default\"" _openssl_ut_lines "${_openssl_ut_part}")
     set (_openssl_ut_default_features)
     foreach (_openssl_ut_item IN LISTS _openssl_ut_lines)
@@ -79,7 +80,7 @@ if (OS_LINUX OR OS_DARWIN)
         endforeach ()
     endwhile ()
 
-    _openssl_ut_configure_part ("if (!grep { $what eq $_ } (" "))" _openssl_ut_part)
+    _openssl_ut_configure_part ("if (!grep { $what eq $_ } (" " )) {" _openssl_ut_part)
     string (REGEX MATCHALL "'[a-z0-9_+.-]+'" _openssl_ut_no_macro "${_openssl_ut_part}")
     string (REPLACE "'" "" _openssl_ut_no_macro "${_openssl_ut_no_macro}")
 

@@ -256,7 +256,8 @@ TEST(BundledOpenSSL, DisablesWhatOpenSSLDisablesByDefault) {
     // an update of the submodule, a feature that the new release disables by default stays enabled here until
     // configuration.h is generated again (for example sslkeylog, new in 3.5: it writes the TLS secrets to the
     // file that SSLKEYLOGFILE names). driver/test/CMakeLists.txt reads the macros from Configure, except those of
-    // its target logic and of its conditional cascades: the exact list of DisablesOnlyTheReviewedFeatures has them.
+    // its target logic, of its conditional cascades and of cascade lists written as qw(), an array or grep(): only
+    // the exact list of DisablesOnlyTheReviewedFeatures checks those, against the kept configuration.h.
     const auto defaults = split(CH_ODBC_TEST_OPENSSL_NO_BY_DEFAULT);
     ASSERT_FALSE(defaults.empty()) << "a part of contrib/openssl/Configure was not found: review driver/test/CMakeLists.txt";
 
@@ -266,7 +267,8 @@ TEST(BundledOpenSSL, DisablesWhatOpenSSLDisablesByDefault) {
         if (build.count(macro) == 0)
             enabled.insert(macro);
     }
-    EXPECT_TRUE(enabled.empty()) << "OpenSSL disables these by default, and this build enables them: OPENSSL_NO_*" << missingFrom(enabled, {})
+    EXPECT_TRUE(enabled.empty()) << "OpenSSL disables these by default, and this build enables them: OPENSSL_NO_*"
+                                 << missingFrom(enabled, {})
                                  << "; generate configuration.h again with OpenSSL's Configure, and review the change";
 }
 
@@ -287,7 +289,8 @@ TEST(BundledOpenSSL, UsesTheBuildDescriptionOfThePlatform) {
     const char * const expected = nullptr;
 #endif
     if (!expected)
-        GTEST_SKIP() << "no build description of contrib/openssl-cmake is expected for this platform: " << OpenSSL_version(OPENSSL_PLATFORM);
+        GTEST_SKIP() << "no build description of contrib/openssl-cmake is expected for this platform: "
+                     << OpenSSL_version(OPENSSL_PLATFORM);
     EXPECT_STREQ(OpenSSL_version(OPENSSL_PLATFORM), expected) << "review PLATFORM_DIRECTORY in contrib/openssl-cmake/CMakeLists.txt";
 }
 
