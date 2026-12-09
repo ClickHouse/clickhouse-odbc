@@ -21,6 +21,12 @@ static std::string loggableValue(const std::string & key, const std::string & va
     ) {
         return (value.empty() ? "" : "******");
     }
+    if (
+        Poco::UTF8::icompare(key, INI_OAUTH_TOKEN_URL) == 0 ||
+        Poco::UTF8::icompare(key, INI_OAUTH_TOKEN_EXCHANGE_URL) == 0
+    ) {
+        return (value.empty() ? "" : OAuth::loggableEndpointUrl(value));
+    }
     return value;
 }
 

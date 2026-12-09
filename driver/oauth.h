@@ -40,6 +40,10 @@ const CloudEndpoints * cloudEndpointsForHost(const std::string & host);
 // True if tokens may be sent to `url`: it must use https, or http to a loopback address.
 bool isAllowedEndpointUrl(const std::string & url);
 
+// For the log and error messages: the scheme, host and port of an endpoint URL. Not the user
+// information, the path or the query, which can hold credentials. "******" if it is not a URL.
+std::string loggableEndpointUrl(const std::string & url);
+
 struct JsonValue {
     enum class Type { String, Number, Boolean, Null, Object, Array };
     Type type = Type::Null;
@@ -86,7 +90,9 @@ private:
         std::string body;
     };
 
-    Response post(const std::string & url, std::vector<std::string> headers, std::string body);
+    // Sends a POST request to an endpoint (its name is for error messages). Throws if the transfer
+    // of a response with HTTP status 200 fails, or if its body is larger than 1 MiB.
+    Response post(const std::string & endpoint, const std::string & url, std::vector<std::string> headers, std::string body);
 
     // Returns false, and describes the response in `rejection`, if the endpoint rejected the access
     // token (HTTP 401 or 403).

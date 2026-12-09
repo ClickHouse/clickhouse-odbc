@@ -1245,12 +1245,13 @@ TEST_F(NetworkingOAuthTest, RejectedAccessTokenIsReportedAs28000)
     connectWithOAuth("OAuthAccessToken=access-1;");
 
     const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
-    EXPECT_EQ(diag, "1:[28000][1]The token exchange endpoint rejected the OAuth access token: HTTP status code 401: Unauthorized");
+    EXPECT_EQ(diag, "1:[28000][1]The token exchange endpoint rejected the OAuth access token: HTTP status code 401");
     EXPECT_TRUE(server.requests().empty());
 }
 
 /**
- * A rejected refresh token would be rejected again, so the driver does not send it again.
+ * A rejected refresh token would be rejected again, so the driver does not send it again. The
+ * diagnostics have the status and the error code only, not the `error_description`.
  */
 TEST_F(NetworkingOAuthTest, RejectedRefreshTokenIsReportedAs28000)
 {
@@ -1259,7 +1260,7 @@ TEST_F(NetworkingOAuthTest, RejectedRefreshTokenIsReportedAs28000)
     connectWithOAuth("OAuthRefreshToken=refresh-1;");
 
     const std::string expected = "1:[28000][1]The identity provider rejected the OAuth refresh token: "
-        "HTTP status code 400: invalid_grant: Unknown or invalid refresh token.";
+        "HTTP status code 400: invalid_grant";
     EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }), expected);
     EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }), expected);
     EXPECT_EQ(identity_provider.requests().size(), 1);
@@ -1290,7 +1291,7 @@ TEST_F(NetworkingOAuthTest, TokenExchangeErrorIsReported)
     connectWithOAuth("OAuthAccessToken=access-1;");
 
     EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
-        "1:[HY000][1]Could not exchange the OAuth access token for a ClickHouse JWT: HTTP status code 500: Internal error");
+        "1:[HY000][1]Could not exchange the OAuth access token for a ClickHouse JWT: HTTP status code 500");
     EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
         "1:[HY000][1]The response of the token exchange endpoint has no 'token'");
     EXPECT_TRUE(server.requests().empty());
@@ -1304,8 +1305,110 @@ TEST_F(NetworkingOAuthTest, RejectedNewAccessTokenIsReportedAs28000)
     connectWithOAuth("OAuthAccessToken=access-1;OAuthRefreshToken=refresh-1;");
 
     const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
-    EXPECT_EQ(diag, "1:[28000][1]The token exchange endpoint rejected the OAuth access token that the identity provider issued: HTTP status code 403: Forbidden");
+    EXPECT_EQ(diag, "1:[28000][1]The token exchange endpoint rejected the OAuth access token that the identity provider issued: HTTP status code 403");
     EXPECT_EQ(token_exchange.requests().size(), 2);
     EXPECT_EQ(identity_provider.requests().size(), 1);
     EXPECT_TRUE(server.requests().empty());
+}
+
+/**
+ * The identity provider rejects the refresh token with HTTP status 403: the error code tells that
+ * the refresh token is not valid, so the driver does not send it again.
+ */
+TEST_F(NetworkingOAuthTest, RejectedRefreshTokenIsKnownByTheErrorCode)
+{
+    identity_provider.pushResponse(makeJsonResponse("HTTP/1.1 403 Forbidden", R"({"error":"invalid_grant"})"));
+    connectWithOAuth("OAuthRefreshToken=refresh-1;");
+
+    const std::string expected = "1:[28000][1]The identity provider rejected the OAuth refresh token: HTTP status code 403: invalid_grant";
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }), expected);
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }), expected);
+    EXPECT_EQ(identity_provider.requests().size(), 1);
+    EXPECT_TRUE(token_exchange.requests().empty());
+}
+
+/**
+ * An error with HTTP status 400 can be temporary too: only the error code tells that the refresh
+ * token is not valid. The next request tries again.
+ */
+TEST_F(NetworkingOAuthTest, TemporaryRefreshErrorWithStatus400IsRetriedWithTheNextRequest)
+{
+    identity_provider.pushResponse(makeJsonResponse("HTTP/1.1 400 Bad Request", R"({"error":"temporarily_unavailable"})"));
+    identity_provider.pushResponse(makeTokenResponse("access-2", R"(,"expires_in":86400)"));
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
+    connectWithOAuth("OAuthRefreshToken=refresh-1;");
+
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+        "1:[HY000][1]Could not get a new OAuth access token: HTTP status code 400: temporarily_unavailable");
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    EXPECT_EQ(identity_provider.requests().size(), 2);
+    EXPECT_EQ(token_exchange.requests().size(), 1);
+}
+
+/**
+ * An endpoint can copy the credentials of the request into its error response. The diagnostics
+ * have the status and a known OAuth error code only, not other text of the response.
+ */
+TEST_F(NetworkingOAuthTest, ErrorResponseTextIsNotInTheDiagnostics)
+{
+    token_exchange.pushResponse(makeJsonResponse("HTTP/1.1 500 Internal Server Error", "access-1 is not valid"));
+    token_exchange.pushResponse(makeJsonResponse("HTTP/1.1 401 Unauthorized", R"({"error":"access-1"})"));
+    identity_provider.pushResponse(makeJsonResponse("HTTP/1.1 400 Bad Request",
+        R"({"error":"invalid_request","error_description":"refresh-1 is not valid"})"));
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+        "1:[HY000][1]Could not exchange the OAuth access token for a ClickHouse JWT: HTTP status code 500");
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+        "1:[28000][1]The token exchange endpoint rejected the OAuth access token: HTTP status code 401");
+
+    connectWithOAuth("OAuthRefreshToken=refresh-1;");
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+        "1:[HY000][1]Could not get a new OAuth access token: HTTP status code 400: invalid_request");
+    EXPECT_TRUE(server.requests().empty());
+}
+
+/**
+ * The connection to the token exchange endpoint closes before the end of the body that the
+ * Content-Length header announces. The driver does not use the token of an incomplete response.
+ */
+TEST_F(NetworkingOAuthTest, IncompleteTokenExchangeResponseIsNotUsed)
+{
+    const std::string json = R"({"token":"jwt-1"})";
+    const std::string response = "HTTP/1.1 200 OK\r\n"
+        "Connection: close\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: " + std::to_string(json.size() + 10) + "\r\n"
+        "\r\n" + json;
+    token_exchange.pushResponse(std::vector<char>(response.begin(), response.end()));
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+    EXPECT_TRUE(diag.starts_with("1:[HY000][1]Could not read the response of the token exchange endpoint: ")) << diag;
+    EXPECT_EQ(token_exchange.requests().size(), 1);
+    EXPECT_TRUE(server.requests().empty());
+}
+
+/**
+ * RFC 6749, section 7.1: the driver does not use an access token of a type that it does not know.
+ * The token exchange endpoint takes a Bearer token only. The type is not case-sensitive.
+ */
+TEST_F(NetworkingOAuthTest, AccessTokenThatIsNotABearerTokenIsNotUsed)
+{
+    identity_provider.pushResponse(makeJsonResponse("HTTP/1.1 200 OK", R"({"access_token":"access-2","token_type":"DPoP"})"));
+    identity_provider.pushResponse(makeJsonResponse("HTTP/1.1 200 OK", R"({"access_token":"access-3"})"));
+    identity_provider.pushResponse(makeJsonResponse("HTTP/1.1 200 OK", R"({"access_token":"access-4","token_type":"bearer"})"));
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
+    connectWithOAuth("OAuthRefreshToken=refresh-1;");
+
+    const std::string expected = "1:[HY000][1]The token endpoint issued an access token that is not a Bearer token";
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }), expected);
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }), expected);
+    EXPECT_TRUE(token_exchange.requests().empty());
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    const auto exchanges = token_exchange.requests();
+    ASSERT_EQ(exchanges.size(), 1);
+    EXPECT_TRUE(hasHeader(exchanges[0], "Authorization: Bearer access-4")) << exchanges[0].headers;
+    EXPECT_EQ(identity_provider.requests().size(), 3);
 }

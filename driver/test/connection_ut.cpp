@@ -117,3 +117,16 @@ TEST_F(ConnectionConfigurationTest, OAuthEndpointsMustUseHttps) {
     connection.connect("Driver=x;Url=http://localhost:8123;OAuthAccessToken=a;OAuthTokenExchangeUrl=http://127.0.0.1:8080/x");
     EXPECT_NE(connection.oauth, nullptr);
 }
+
+// The error message has the scheme, host and port of a bad endpoint URL only: its user information
+// and query can hold credentials.
+TEST_F(ConnectionConfigurationTest, BadOAuthEndpointUrlIsNotShownInFull) {
+    try {
+        connection.connect("Driver=x;Url=https://abc.us-east-1.aws.clickhouse.cloud;OAuthAccessToken=a;"
+            "OAuthTokenExchangeUrl=http://user:pa55word@api.example.com:8080/x?key=s3cret");
+        FAIL() << "connect() did not throw";
+    }
+    catch (const std::runtime_error & ex) {
+        EXPECT_STREQ(ex.what(), "Connection string: bad value 'http://api.example.com:8080' for attribute 'OAuthTokenExchangeUrl'");
+    }
+}

@@ -373,27 +373,37 @@ std::string encodeBase64(const std::string & value) {
     return out.str();
 }
 
-// For error messages: the status and the OAuth error of the response (RFC 6749, section 5.2), or
-// the beginning of its body if it has none.
-std::string describeErrorResponse(long status, const std::string & body) {
-    std::string description = "HTTP status code " + std::to_string(status);
+// The error codes of RFC 6749 (sections 4.1.2.1 and 5.2) and RFC 6750 (section 3.1).
+constexpr std::string_view known_error_codes[] = {
+    "access_denied", "insufficient_scope", "invalid_client", "invalid_grant", "invalid_request",
+    "invalid_scope", "invalid_token", "server_error", "temporarily_unavailable",
+    "unauthorized_client", "unsupported_grant_type", "unsupported_response_type",
+};
+
+// The OAuth error code of an error response (RFC 6749, section 5.2) if it is a known one, else empty.
+std::string knownErrorCode(const std::string & body) {
     try {
         const auto members = parseJsonObject(body);
         const auto error = members.find("error");
         if (error != members.end() && error->second.type == JsonValue::Type::String) {
-            description += ": " + error->second.text;
-            const auto error_description = members.find("error_description");
-            if (error_description != members.end() && error_description->second.type == JsonValue::Type::String)
-                description += ": " + error_description->second.text;
-            return description;
+            for (const auto code : known_error_codes) {
+                if (error->second.text == code)
+                    return error->second.text;
+            }
         }
     }
     catch (const std::exception &) {
-        // Not JSON, show the text.
+        // Not JSON.
     }
-    constexpr std::size_t max_length = 1024;
-    if (!body.empty())
-        description += ": " + body.substr(0, max_length);
+    return {};
+}
+
+// For error messages and the log: the status and the known OAuth error code of a response. Not the
+// other text of the response: an endpoint can copy the credentials of the request into it.
+std::string describeErrorResponse(long status, const std::string & error_code) {
+    std::string description = "HTTP status code " + std::to_string(status);
+    if (!error_code.empty())
+        description += ": " + error_code;
     return description;
 }
 
@@ -428,6 +438,22 @@ bool isAllowedEndpointUrl(const std::string & url) {
     }
     catch (const std::exception &) {
         return false;
+    }
+}
+
+std::string loggableEndpointUrl(const std::string & url) {
+    try {
+        Poco::URI uri(url);
+        if (uri.getHost().empty())
+            return "******";
+        uri.setUserInfo("");
+        uri.setPath("");
+        uri.setRawQuery("");
+        uri.setFragment("");
+        return uri.toString();
+    }
+    catch (const std::exception &) {
+        return "******";
     }
 }
 
@@ -487,14 +513,35 @@ TokenProvider::TokenProvider(Settings settings_)
     session = std::make_shared<HttpSession>(settings.http);
 }
 
-TokenProvider::Response TokenProvider::post(const std::string & url, std::vector<std::string> headers, std::string body) {
+TokenProvider::Response TokenProvider::post(const std::string & endpoint, const std::string & url, std::vector<std::string> headers, std::string body) {
     HttpRequest request;
     request.url = url;
     request.body = std::make_shared<const std::string>(std::move(body));
     request.headers = std::move(headers);
 
     HttpResponse response(session, std::move(request));
-    return {response.getStatus(), response.readAll(max_response_size)};
+    const auto status = response.getStatus();
+    if (status != 200)
+        return {status, response.readAll(max_response_size)}; // for the error code only
+
+    // The driver takes tokens only from a complete response: eof() and get() throw if the transfer
+    // failed, e.g. if the connection closed before the end of the body.
+    std::string response_body;
+    try {
+        while (!response.eof()) {
+            if (response_body.size() == max_response_size)
+                throw std::runtime_error("the response is larger than " + std::to_string(max_response_size) + " bytes");
+            response_body += response.get();
+        }
+    }
+    catch (const ClickHouseException &) {
+        // Its message has text of the response body.
+        throw std::runtime_error("Could not read the response of the " + endpoint);
+    }
+    catch (const std::exception & ex) {
+        throw std::runtime_error("Could not read the response of the " + endpoint + ": " + ex.what());
+    }
+    return {status, std::move(response_body)};
 }
 
 bool TokenProvider::accessTokenExpired() const {
@@ -505,7 +552,7 @@ void TokenProvider::refreshAccessToken() {
     if (!refresh_error.empty())
         throw SqlException(refresh_error, "28000");
 
-    LOG("OAuth: requesting a new access token from " << settings.token_url);
+    LOG("OAuth: requesting a new access token from " << loggableEndpointUrl(settings.token_url));
 
     std::vector<std::string> headers = {
         "Content-Type: application/x-www-form-urlencoded",
@@ -515,18 +562,20 @@ void TokenProvider::refreshAccessToken() {
     if (!settings.client_secret.empty())
         headers.push_back("Authorization: Basic " + encodeBase64(encodeFormComponent(settings.client_id) + ":" + encodeFormComponent(settings.client_secret)));
 
-    const auto response = post(settings.token_url, std::move(headers), formUrlEncode({
+    const auto response = post("token endpoint", settings.token_url, std::move(headers), formUrlEncode({
         {"grant_type", "refresh_token"},
         {"refresh_token", refresh_token},
         {"client_id", settings.client_id},
     }));
 
     if (response.status != 200) {
-        const auto error = describeErrorResponse(response.status, response.body);
+        const auto error_code = knownErrorCode(response.body);
+        const auto error = describeErrorResponse(response.status, error_code);
         LOG("OAuth: the token endpoint failed: " << error);
-        // RFC 6749, section 5.2: 400 and 401 mean that the refresh token or the client was rejected,
-        // so trying again would fail again. Other errors may be temporary.
-        if (response.status == 400 || response.status == 401) {
+        // RFC 6749, section 5.2: these errors mean that the identity provider rejected the refresh
+        // token or the client, so trying again would fail again. The HTTP status does not tell this:
+        // other errors, also with status 400 or 401, may be temporary.
+        if (error_code == "invalid_grant" || error_code == "invalid_client" || error_code == "unauthorized_client") {
             refresh_error = "The identity provider rejected the OAuth refresh token: " + error;
             throw SqlException(refresh_error, "28000");
         }
@@ -540,6 +589,12 @@ void TokenProvider::refreshAccessToken() {
     catch (const std::exception & ex) {
         throw std::runtime_error(std::string("The response of the token endpoint is not valid: ") + ex.what());
     }
+
+    // RFC 6749, section 7.1: the driver must not use an access token of a type that it does not know.
+    // The token exchange endpoint takes a Bearer token only.
+    const auto token_type = members.find("token_type");
+    if (token_type == members.end() || token_type->second.type != JsonValue::Type::String || toLower(token_type->second.text) != "bearer")
+        throw std::runtime_error("The token endpoint issued an access token that is not a Bearer token");
 
     access_token = stringMember(members, "access_token", "token endpoint");
     // Without `expires_in`, the driver uses the access token until the token exchange endpoint rejects it.
@@ -559,9 +614,10 @@ void TokenProvider::refreshAccessToken() {
 }
 
 bool TokenProvider::exchangeAccessToken(std::string & rejection) {
-    LOG("OAuth: exchanging the access token for a ClickHouse JWT at " << settings.token_exchange_url);
+    LOG("OAuth: exchanging the access token for a ClickHouse JWT at " << loggableEndpointUrl(settings.token_exchange_url));
 
     const auto response = post(
+        "token exchange endpoint",
         settings.token_exchange_url,
         {
             "Authorization: Bearer " + access_token,
@@ -572,13 +628,13 @@ bool TokenProvider::exchangeAccessToken(std::string & rejection) {
     );
 
     if (response.status == 401 || response.status == 403) {
-        rejection = describeErrorResponse(response.status, response.body);
+        rejection = describeErrorResponse(response.status, knownErrorCode(response.body));
         LOG("OAuth: the token exchange endpoint rejected the access token: " << rejection);
         return false;
     }
 
     if (response.status != 200)
-        throw std::runtime_error("Could not exchange the OAuth access token for a ClickHouse JWT: " + describeErrorResponse(response.status, response.body));
+        throw std::runtime_error("Could not exchange the OAuth access token for a ClickHouse JWT: " + describeErrorResponse(response.status, knownErrorCode(response.body)));
 
     std::map<std::string, JsonValue> members;
     try {
