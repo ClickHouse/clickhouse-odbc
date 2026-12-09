@@ -34,7 +34,7 @@ function Show-Log($Log) {
     Get-Content "$Log.err" | Write-Host
 }
 
-foreach ($program in "clickhouse-odbc-client-it", "clickhouse-odbcw-client-it") {
+foreach ($program in "clickhouse-odbc-client-it", "clickhouse-odbcw-client-it", "clickhouse-odbc-nano-it") {
     foreach ($dsn in $Dsns) {
         $watch = [System.Diagnostics.Stopwatch]::StartNew()
         $started = @()
