@@ -13,10 +13,10 @@
 	url = https://github.com/ClickHouse/UnixODBC.git
 [submodule "contrib/nanodbc"]
 	path = contrib/nanodbc
-	url = https://github.com/ClickHouse/nanodbc.git
+	url = https://github.com/nanodbc/nanodbc.git
 [submodule "contrib/openssl"]
 	path = contrib/openssl
-	url = https://github.com/ClickHouse/openssl.git
+	url = https://github.com/openssl/openssl.git
 [submodule "contrib/asio"]
 	path = contrib/asio
 	url = https://github.com/chriskohlhoff/asio

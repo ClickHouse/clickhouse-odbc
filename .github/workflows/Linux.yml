@@ -31,8 +31,16 @@ jobs:
 
     env:
       CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
+      # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
+      # (test/run_cloud_tests.*).
+      CLOUD_TEST_SHARDS: 8
       TEST_DATABASE: ''
       LLVM_VERSION: 18
+      # The server image tag that test/docker-compose.yml starts.
+      CLICKHOUSE_VERSION: ${{ matrix.clickhouse_version }}
+
+    # A regression in the nightly server build must not block the release (`publish` needs this job).
+    continue-on-error: ${{ startsWith(matrix.clickhouse_version, 'head') }}
 
     strategy:
       fail-fast: false
@@ -42,6 +50,41 @@ jobs:
         compiler: [Clang, GCC]
         build_type: [Debug, Release]
         architecture: [x86_64]
+        # The supported ClickHouse server versions. The build configurations above run with the newest
+        # release. Each other version runs with one build configuration only, so that the server
+        # version does not multiply the build matrix.
+        clickhouse_version: ['26.11-alpine']
+        include:
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.10-alpine'
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.9-alpine'
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.8-alpine'  # LTS
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: '26.3-alpine'  # LTS
+          - os: ubuntu-22.04
+            odbc_provider: UnixODBC
+            compiler: Clang
+            build_type: Debug
+            architecture: x86_64
+            clickhouse_version: 'head-alpine'  # nightly build of master
         # exclude:
         #   - os: ubuntu-18.04
         #     compiler: Clang
@@ -106,11 +149,33 @@ jobs:
       timeout-minutes: 15
       run: sudo apt autoremove -y
 
+    - name: Generate the TLS test certificates
+      run: ${{ github.workspace }}/source/test/tls/gen-certs.sh
+
     - name: Start ClickHouse in Docker
       uses: hoverkraft-tech/compose-action@v2.0.1
       with:
-        compose-file: source/test/docker-compose.yml
+        # docker-compose.tls.yml adds the TLS endpoints of the TLS integration tests.
+        compose-file: |
+          source/test/docker-compose.yml
+          source/test/docker-compose.tls.yml
         down-flags: --volumes
+
+    - name: Check ClickHouse version
+      timeout-minutes: 5
+      run: |
+        # Wait for the server. Each attempt has a time limit, so that a request with no reply is retried.
+        curl -sS --fail --retry 30 --retry-delay 2 --retry-all-errors --max-time 10 -o /dev/null \
+          'http://localhost:8123/ping'
+        # One request with no retry: a retry would append its reply to the part of a reply that failed.
+        version=$(curl -sS --fail --max-time 10 'http://localhost:8123/?query=SELECT%20version()')
+        echo "ClickHouse $version (image tag $CLICKHOUSE_VERSION)"
+        expected=${CLICKHOUSE_VERSION%-alpine}
+        if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9.]+$ ||
+              ( $expected != head && $version != "$expected" && $version != "$expected".* ) ]]; then
+          echo "::error::The server is ClickHouse '$version', not $expected"
+          exit 1
+        fi
 
     - name: Configure
       run: |
@@ -137,7 +202,8 @@ jobs:
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
           -DODBC_PROVIDER=${{ matrix.odbc_provider }} \
           -DTEST_DSN_LIST="$dsn_string" \
-          -DBUILD_TESTING=YES
+          -DBUILD_TESTING=YES \
+          -DCH_ODBC_TEST_TLS=ON
 
 
     - name: Build
@@ -212,12 +278,19 @@ jobs:
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
           -d "create database $database"
 
+        for ((i = 0; i < CLOUD_TEST_SHARDS; i++)); do
+          curl --fail-with-body -X POST \
+            "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
+            -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
+            -d "create database ${database}_$i"
+        done
+
     - name: Prepare ODBC ini configs
       run: |
         echo "Preparing ODBC ini configs"
         cat > ${{ github.workspace }}/run/.odbcinst.ini <<-EOF
         [ODBC]
-        Trace     = 1
+        Trace     = 0
         TraceFile = ${{ github.workspace }}/run/odbc-driver-manager-trace.log
         Debug     = 1
         DebugFile = ${{ github.workspace }}/run/odbc-driver-manager-debug.log
@@ -239,7 +312,7 @@ jobs:
 
         cat > ${{ github.workspace }}/run/.odbc.ini <<-EOF
         [ODBC]
-        Trace     = 1
+        Trace     = 0
         TraceFile = ${{ github.workspace }}/run/odbc-driver-manager-trace.log
         Debug     = 1
         DebugFile = ${{ github.workspace }}/run/odbc-driver-manager-debug.log
@@ -301,6 +374,26 @@ jobs:
         Compression   = 1
         EOF
 
+        # One Cloud DSN for each shard of the Cloud tests, each with its own database (test/run_cloud_tests.sh).
+        if [ -n "$TEST_DATABASE" ]; then
+          for ((i = 0; i < CLOUD_TEST_SHARDS; i++)); do
+            for kind in ANSI Unicode; do
+              cat >> ${{ github.workspace }}/run/.odbc.ini <<-EOF
+        [ClickHouse AWS $kind ZSTD $i]
+        Driver        = ClickHouse ODBC Driver ($kind)
+        Description   = Test DSN for ClickHouse ODBC Driver ($kind), Cloud shard $i
+        Url           = https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?database=${TEST_DATABASE}_$i
+        Username      = default
+        Password      = ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}
+        DriverLog     = yes
+        DriverLogFile = ${{ github.workspace }}/run/clickhouse-odbc-driver-cloud-$i.log
+        Compression   = 1
+
+        EOF
+            done
+          done
+        fi
+
     - name: Test - Run C++ integration tests
       working-directory: ${{ github.workspace }}/build
       env:
@@ -312,9 +405,10 @@ jobs:
         if [[ "${{ matrix.odbc_provider }}" == "iODBC" ]]; then
           export GTEST_FILTER="-PerformanceTest.*"
         fi
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)'
+        ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
     - name: Test - Run C++ integration tests in the Cloud
+      timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
       env:
@@ -324,7 +418,8 @@ jobs:
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:PerformanceTest*:DateTime*:ScalarFunctionsTest.CONVERT
       run: |
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} -R '-dsn-[45]'
+        bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
+          "ClickHouse AWS ANSI ZSTD" "ClickHouse AWS Unicode ZSTD"
 
     - name: Prepare Python dependencies
       working-directory: source/test
@@ -332,6 +427,10 @@ jobs:
         pip install -r requirements.txt
 
     - name: Test - Run Python e2e tests for the ANSI driver
+      # pytest has no time limit of its own (ctest has one), and a step that times out fails. When
+      # the job times out instead, it is cancelled, and `continue-on-error` of the head cell does not
+      # apply.
+      timeout-minutes: 15
       working-directory: source/test
       env:
         DSN: "ClickHouse DSN (ANSI)"
@@ -342,6 +441,7 @@ jobs:
         pytest --log-level=DEBUG -v
 
     - name: Test - Run Python e2e tests for the Unicode driver
+      timeout-minutes: 15
       working-directory: source/test
       env:
         DSN: "ClickHouse DSN (Unicode)"
@@ -350,6 +450,25 @@ jobs:
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
       run: |
         pytest --log-level=DEBUG -v
+
+    - name: Test - Run C++ TLS integration tests
+      working-directory: ${{ github.workspace }}/build
+      env:
+        CH_ODBC_TLS_TEST_URL_TEST_CA: https://localhost:8443
+        CH_ODBC_TLS_TEST_URL_OTHER_CA: https://localhost:8444
+        CH_ODBC_TLS_TEST_URL_WRONG_HOST: https://localhost:8445
+        CH_ODBC_TLS_TEST_URL_CLIENT_CERTIFICATE: https://localhost:8446
+        CH_ODBC_TLS_TEST_CERTS: ${{ github.workspace }}/source/test/tls/certs
+      run: |
+        # The case SystemStore needs the test CA in the system store. It is removed again after the tests.
+        ca=/usr/local/share/ca-certificates/clickhouse-odbc-test-ca.crt
+        sudo cp "$CH_ODBC_TLS_TEST_CERTS/ca.crt" "$ca"
+        sudo update-ca-certificates
+        status=0
+        ctest --output-on-failure --no-tests=error --build-config ${{ matrix.build_type }} -L tls || status=$?
+        sudo rm "$ca"
+        sudo update-ca-certificates --fresh
+        exit $status
 
     - name: Drop Test Database
       if: always() && env.CLOUD_TESTS_ENABLED == 'true' && env.TEST_DATABASE != ''
@@ -362,6 +481,12 @@ jobs:
           "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
           -d "drop database if exists $TEST_DATABASE"
+        for ((i = 0; i < CLOUD_TEST_SHARDS; i++)); do
+          curl -X POST \
+            "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
+            -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
+            -d "drop database if exists ${TEST_DATABASE}_$i"
+        done
 
   # Publishing is kept out of `build_and_test`, so the build, the tests and all the third-party code
   # they pull in never hold a token that can modify the release. This job runs no repository code.

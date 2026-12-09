@@ -23,6 +23,9 @@ jobs:
 
     env:
       CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
+      # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
+      # (test/run_cloud_tests.*).
+      CLOUD_TEST_SHARDS: 8
       TEST_DATABASE: ''
 
     strategy:
@@ -75,10 +78,18 @@ jobs:
           -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} `
           -DODBC_PROVIDER=${{ matrix.odbc_provider }} `
           -DTEST_DSN_LIST="$dsnList" `
-          -DBUILD_TESTING=YES
+          -DBUILD_TESTING=YES `
+          -DCH_ODBC_TEST_TLS=${{ matrix.architecture == 'x64' && 'ON' || 'OFF' }}
 
     - name: Build
-      run: cmake --build ${{ github.workspace }}/build --config ${{ matrix.build_type }}
+      # `--parallel` lets MSBuild build several projects at a time (/m). MSBuild reads these two properties
+      # from the environment: UseMultiToolTask also compiles the files of one project in parallel (most
+      # files are in a few large projects, such as OpenSSL), and EnforceProcessCountAcrossBuilds keeps the
+      # total number of compiler processes at the number of CPUs.
+      env:
+        UseMultiToolTask: 'true'
+        EnforceProcessCountAcrossBuilds: 'true'
+      run: cmake --build ${{ github.workspace }}/build --config ${{ matrix.build_type }} --parallel
 
     - name: Check driver does not depend on the Visual C++ Redistributable
       working-directory: ${{ github.workspace }}/build/driver/${{ matrix.build_type }}
@@ -125,6 +136,14 @@ jobs:
           "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" `
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" `
           -d "create database $database"
+
+        for ($i = 0; $i -lt [int]$env:CLOUD_TEST_SHARDS; $i++) {
+          curl.exe --fail-with-body -X POST `
+            "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" `
+            -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" `
+            -d "create database ${database}_$i"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
 
         Write-Host "The test database name is: $database"
 
@@ -223,6 +242,18 @@ jobs:
           -Platform "$platform" `
           -SetPropertyValue @("Url=https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?database=$env:TEST_DATABASE", "Username=default", "Password=${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}", "Compression=1")
 
+
+        # One Cloud DSN for each shard of the Cloud tests, each with its own database (test/run_cloud_tests.ps1).
+        for ($i = 0; $i -lt [int]$env:CLOUD_TEST_SHARDS; $i++) {
+          foreach ($kind in "ANSI", "Unicode") {
+            Add-OdbcDsn `
+              -Name "ClickHouse AWS $kind ZSTD $i" `
+              -DriverName "ClickHouse ODBC Driver ($kind)" `
+              -DsnType "System" `
+              -Platform "$platform" `
+              -SetPropertyValue @("Url=https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?database=$($env:TEST_DATABASE)_$i", "Username=default", "Password=${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}", "Compression=1")
+          }
+        }
     - name: List enabled ODBC DSNs
       run: |
         Write-Host "List of enabled DSNs:"
@@ -236,12 +267,30 @@ jobs:
             podman
             podman-compose
 
+    - name: Generate the TLS test certificates
+      if: ${{ matrix.architecture == 'x64' }}
+      shell: wsl-bash {0}
+      run: |
+        cd "$(wslpath -u "${{ github.workspace }}/source/test/tls")"
+        # The checkout on Windows has CRLF line ends.
+        sed 's/\r$//' gen-certs.sh > /tmp/gen-certs.sh
+        bash /tmp/gen-certs.sh "$PWD/certs"
+        # The client certificate with its key, for the CurrentUser\MY store: on Windows, PrivateKeyFile
+        # names a certificate in that store.
+        openssl pkcs12 -export -in certs/client.crt -inkey certs/client.key -out certs/client.pfx \
+          -passout pass:clickhouse-odbc-test
+
     - name: Start ClickHouse Server
       shell: wsl-bash {0}
       run: |
         echo "Starting ClickHouse container"
         cd $(wslpath -u "${{ github.workspace }}/source/test/")
-        podman-compose up -d
+        compose_files=(-f docker-compose.yml)
+        if [[ "${{ matrix.architecture }}" == x64 ]]; then
+          # docker-compose.tls.yml adds the TLS endpoints of the TLS integration tests.
+          compose_files+=(-f docker-compose.tls.yml)
+        fi
+        podman-compose "${compose_files[@]}" up -d
 
         echo "Waiting for ClickHouse to start..."
         timeout 60s bash -c \
@@ -257,15 +306,17 @@ jobs:
     - name: Test - Run C++ integration tests
       working-directory: ${{ github.workspace }}/build
       run: |
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)'
+        ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
     - name: Test - Run C++ integration test in the Cloud
+      timeout-minutes: 30
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && matrix.architecture == 'x64' }}
       working-directory: ${{ github.workspace }}/build
       env:
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:PerformanceTest*:DateTime*:ScalarFunctionsTest.CONVERT
       run: |
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} -R '.*-dsn-[45]$'
+        & "${{ github.workspace }}\source\test\run_cloud_tests.ps1" -Shards ([int]$env:CLOUD_TEST_SHARDS) `
+          -BinDir "driver\test\${{ matrix.build_type }}" -Dsns "ClickHouse AWS ANSI ZSTD", "ClickHouse AWS Unicode ZSTD"
 
     - name: Prepare Pythons dependencies
       if: ${{ matrix.architecture == 'x64' }}
@@ -294,6 +345,46 @@ jobs:
       run: |
         python -m pytest --log-level=DEBUG -v
 
+    - name: Test - Run C++ TLS integration tests
+      if: ${{ matrix.architecture == 'x64' }}
+      working-directory: ${{ github.workspace }}/build
+      env:
+        CH_ODBC_TLS_TEST_URL_TEST_CA: https://localhost:8443
+        CH_ODBC_TLS_TEST_URL_OTHER_CA: https://localhost:8444
+        CH_ODBC_TLS_TEST_URL_WRONG_HOST: https://localhost:8445
+        CH_ODBC_TLS_TEST_URL_CLIENT_CERTIFICATE: https://localhost:8446
+        CH_ODBC_TLS_TEST_CERTS: ${{ github.workspace }}\source\test\tls\certs
+      run: |
+        # The driver ignores CALocation and CertificateFile on Windows: the cases that verify a certificate
+        # need the test CA in the system store, and the client certificate cases need the client
+        # certificate in CurrentUser\MY. Both are removed again after the tests, also when a step fails.
+        $ca = $null
+        $client = $null
+        $status = 1
+        try {
+          $ca = Import-Certificate -FilePath "$env:CH_ODBC_TLS_TEST_CERTS\ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
+          $password = ConvertTo-SecureString -String "clickhouse-odbc-test" -AsPlainText -Force
+          $client = Import-PfxCertificate -FilePath "$env:CH_ODBC_TLS_TEST_CERTS\client.pfx" `
+            -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          $env:CH_ODBC_TLS_TEST_CLIENT_CERTIFICATE_THUMBPRINT = $client.Thumbprint
+          ctest --output-on-failure --no-tests=error --build-config ${{ matrix.build_type }} -L tls
+          $status = $LASTEXITCODE
+        }
+        finally {
+          # Each removal runs also when the other fails, and a failed removal fails the step.
+          $cleanupFailed = $false
+          if ($client) {
+            try { Remove-Item -Path "Cert:\CurrentUser\My\$($client.Thumbprint)" -DeleteKey -ErrorAction Stop }
+            catch { Write-Host "::error::Cannot remove the test client certificate: $_"; $cleanupFailed = $true }
+          }
+          if ($ca) {
+            try { Remove-Item -Path "Cert:\LocalMachine\Root\$($ca.Thumbprint)" -ErrorAction Stop }
+            catch { Write-Host "::error::Cannot remove the test CA: $_"; $cleanupFailed = $true }
+          }
+        }
+        if ($cleanupFailed -and $status -eq 0) { $status = 1 }
+        exit $status
+
     - name: Drop Test Database
       if: always() && env.CLOUD_TESTS_ENABLED == 'true' && env.TEST_DATABASE != ''
       run: |
@@ -305,3 +396,9 @@ jobs:
           "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" `
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" `
           -d "drop database if exists $env:TEST_DATABASE"
+        for ($i = 0; $i -lt [int]$env:CLOUD_TEST_SHARDS; $i++) {
+          curl.exe -X POST `
+            "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" `
+            -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" `
+            -d "drop database if exists $($env:TEST_DATABASE)_$i"
+        }
