@@ -21,7 +21,7 @@ run_shard() {
     GTEST_TOTAL_SHARDS=$shards GTEST_SHARD_INDEX=$index "$bindir/$program" "$dsn $index" > "$log" 2>&1
 }
 
-for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it; do
+for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-odbc-nano-it; do
     for dsn in "$@"; do
         start=$SECONDS
         pids=()

@@ -190,6 +190,9 @@ jobs:
           echo "::group::$dsn"
           valgrind --tool=memcheck --error-exitcode=1 --track-origins=yes --gen-suppressions=all \
             "$exe" "$dsn" --gtest_filter='-*PerformanceTest*' || rc=1
+          # The nanodbc tests: one program (ANSI) for the DSNs of both drivers.
+          valgrind --tool=memcheck --error-exitcode=1 --track-origins=yes --gen-suppressions=all \
+            ./clickhouse-odbc-nano-it "$dsn" || rc=1
           echo "::endgroup::"
         done
         exit $rc

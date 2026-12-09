@@ -151,6 +151,8 @@ function (declare_odbc_test_targets libname UNICODE)
         type_mapping_ut.cpp
         utf_convert_ut.cpp
         api_errors_ut.cpp
+        utf_conversion_ut.cpp
+        utf_conversion_ut_random_cases.h
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
@@ -228,11 +230,11 @@ function (declare_odbc_test_targets libname UNICODE)
         error_handling_it.cpp
         scalar_functions_it.cpp
         sql_compatibility_settings_it.cpp
-        utf_conversion_it.cpp
         connection_attributes_it.cpp
         cursor_api_it.cpp
         descriptors_it.cpp
         api_errors_it.cpp
+        utf_conversion_it.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
@@ -405,51 +407,39 @@ function (declare_odbc_test_targets libname UNICODE)
         )
     endif ()
 
-    ################################################################################
+    ################################ nanodbc Tests #################################
 
-    if (TARGET nanodbc
-#        AND (
-#            (NANODBC_ENABLE_UNICODE AND UNICODE) OR
-#            (NOT NANODBC_ENABLE_UNICODE AND NOT UNICODE)
-#        )
-    )
-        if (NANODBC_ENABLE_UNICODE)
-            set (nanoname nanow)
-        else ()
-            set (nanoname nano)
-        endif ()
-
-        add_executable (${libname}-${nanoname}-it
+    # The tests use the driver through nanodbc, as a C++ application does. nanodbc is built as an
+    # ANSI library, so there is one test program, built with the ANSI targets. It runs with each DSN,
+    # also with the DSNs of the Unicode driver (test/run_cloud_tests.* run it with the Cloud DSNs).
+    if (NOT UNICODE)
+        set(nano-it-target ${libname}-nano-it)
+        add_executable (${nano-it-target}
+            gtest_main.cpp
+            gtest_env.h
+            gtest_env.cpp
             nano_it.cpp
-            ${PROJECT_BINARY_DIR}/driver/platform/config_cmake${WIDECHAR_SUFFIX}.h
         )
 
-        target_link_libraries (${libname}-${nanoname}-it
-            PRIVATE nanodbc
+        target_link_libraries (${nano-it-target}
+            PRIVATE ch_contrib::nanodbc
+            PRIVATE gtest
         )
 
-        target_include_directories (${libname}-${nanoname}-it
-            PRIVATE ${PROJECT_BINARY_DIR} # for driver/platform/config_cmake${WIDECHAR_SUFFIX}.h
-        )
-
-        if (UNICODE)
-            target_compile_definitions (${libname}-${nanoname}-it
-                PUBLIC UNICODE
-                PUBLIC _UNICODE
-            )
+        # SQLGetPrivateProfileString: in unixODBC (linked through nanodbc), in odbccp32 on Windows.
+        if (OS_WINDOWS)
+            target_link_libraries (${nano-it-target} PRIVATE ODBC::Driver)
         endif ()
+
+        target_include_directories (${nano-it-target}
+            PRIVATE ${PROJECT_BINARY_DIR} # for driver/platform/config_cmake.h
+            PRIVATE ${PROJECT_SOURCE_DIR}
+        )
 
         set(test_dsn_counter 0)
         foreach (test_dsn ${TEST_DSN_LIST})
             if (test_dsn)
-                add_test (NAME ${libname}-${nanoname}-it-dsn-${test_dsn_counter} COMMAND ${libname}-${nanoname}-it "DSN=${test_dsn}")
-
-                if (NOT (CMAKE_BUILD_TYPE_UC STREQUAL "TSAN" OR CMAKE_BUILD_TYPE_UC STREQUAL "ASAN" OR CMAKE_BUILD_TYPE_UC STREQUAL "MSAN"))
-                    #TODO: add_test (NAME "${libname}-${nanoname}-valgrind-it-dsn-${test_dsn_counter} COMMAND valgrind -v --leak-check=full --show-leak-kinds=all $<TARGET_FILE:${libname}-${nanoname}-it> "DSN=${test_dsn}")
-                endif ()
-
-                # gdb -ex "catch throw" -ex run --args ./clickhouse-odbc-nano DSN=clickhouse_localhost_system
-
+                add_test (NAME ${nano-it-target}-dsn-${test_dsn_counter} COMMAND ${nano-it-target} "${test_dsn}")
                 math (EXPR test_dsn_counter "${test_dsn_counter}+1")
             endif ()
         endforeach ()
