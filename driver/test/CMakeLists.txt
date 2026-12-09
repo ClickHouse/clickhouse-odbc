@@ -26,16 +26,71 @@ if (OS_LINUX OR OS_DARWIN)
     list (SORT _openssl_ut_no_features)
     list (JOIN _openssl_ut_no_features " " _openssl_ut_no_features)
 
-    # The features that OpenSSL's Configure disables by default: `"<name>" => "default"` in `our %disabled`.
+    # The OPENSSL_NO_* macros that OpenSSL's Configure makes by default: for the features of `our %disabled`
+    # (`"<name>" => "default"`) and the features that those disable in turn (`@disable_cascades`), except the
+    # names that Configure makes no macro for (the list next to `openssl_feature_defines`). Empty if a part of
+    # Configure is not found. Features that Configure disables by its target logic are not here.
     file (READ "${PROJECT_SOURCE_DIR}/contrib/openssl/Configure" _openssl_ut_configure)
-    string (REGEX MATCH "our %disabled = \\(([^)]*)\\)" _openssl_ut_configure "${_openssl_ut_configure}")
-    string (REGEX MATCHALL "\"[a-z0-9_+-]+\"[ \t]*=>[ \t]*\"default\"" _openssl_ut_lines "${CMAKE_MATCH_1}")
-    set (_openssl_ut_disabled_by_default)
+    function (_openssl_ut_configure_part start end out)
+        # From <start> to the first <end> after it, without the Perl comments.
+        set (_part)
+        string (FIND "${_openssl_ut_configure}" "${start}" _begin)
+        if (_begin GREATER -1)
+            string (SUBSTRING "${_openssl_ut_configure}" ${_begin} -1 _part)
+            string (FIND "${_part}" "${end}" _end)
+            string (SUBSTRING "${_part}" 0 ${_end} _part)
+            string (REGEX REPLACE "#[^\n]*" "" _part "${_part}")
+        endif ()
+        set (${out} "${_part}" PARENT_SCOPE)
+    endfunction ()
+
+    _openssl_ut_configure_part ("our %disabled = (" ");" _openssl_ut_part)
+    string (REGEX MATCHALL "\"[a-z0-9_+.-]+\"[ \t\n]*=>[ \t\n]*\"default\"" _openssl_ut_lines "${_openssl_ut_part}")
+    set (_openssl_ut_default_features)
     foreach (_openssl_ut_item IN LISTS _openssl_ut_lines)
         string (REGEX REPLACE "^\"([^\"]+)\".*$" "\\1" _openssl_ut_item "${_openssl_ut_item}")
-        list (APPEND _openssl_ut_disabled_by_default ${_openssl_ut_item})
+        list (APPEND _openssl_ut_default_features ${_openssl_ut_item})
     endforeach ()
-    list (JOIN _openssl_ut_disabled_by_default " " _openssl_ut_disabled_by_default)
+
+    _openssl_ut_configure_part ("my @disable_cascades = (" "\n    );" _openssl_ut_part)
+    string (REGEX MATCHALL "\"[a-z0-9_+.-]+\"[ \t\n]*=>[ \t\n]*\\[[^]]*\\]" _openssl_ut_lines "${_openssl_ut_part}")
+    set (_openssl_ut_cascades)
+    foreach (_openssl_ut_item IN LISTS _openssl_ut_lines)
+        string (REGEX MATCHALL "\"[a-z0-9_+.-]+\"" _openssl_ut_names "${_openssl_ut_item}")
+        string (REPLACE "\"" "" _openssl_ut_names "${_openssl_ut_names}")
+        list (POP_FRONT _openssl_ut_names _openssl_ut_name)
+        set (_openssl_ut_cascade_${_openssl_ut_name} ${_openssl_ut_names})
+        list (APPEND _openssl_ut_cascades ${_openssl_ut_name})
+    endforeach ()
+    set (_openssl_ut_changed TRUE)
+    while (_openssl_ut_changed)
+        set (_openssl_ut_changed FALSE)
+        foreach (_openssl_ut_item IN LISTS _openssl_ut_default_features)
+            foreach (_openssl_ut_name IN LISTS _openssl_ut_cascade_${_openssl_ut_item})
+                if (NOT _openssl_ut_name IN_LIST _openssl_ut_default_features)
+                    list (APPEND _openssl_ut_default_features ${_openssl_ut_name})
+                    set (_openssl_ut_changed TRUE)
+                endif ()
+            endforeach ()
+        endforeach ()
+    endwhile ()
+
+    _openssl_ut_configure_part ("if (!grep { $what eq $_ } (" "))" _openssl_ut_part)
+    string (REGEX MATCHALL "'[a-z0-9_+.-]+'" _openssl_ut_no_macro "${_openssl_ut_part}")
+    string (REPLACE "'" "" _openssl_ut_no_macro "${_openssl_ut_no_macro}")
+
+    set (_openssl_ut_no_by_default)
+    if (_openssl_ut_default_features AND _openssl_ut_cascades AND _openssl_ut_no_macro)
+        foreach (_openssl_ut_item IN LISTS _openssl_ut_default_features)
+            if (NOT _openssl_ut_item IN_LIST _openssl_ut_no_macro)
+                string (TOUPPER "${_openssl_ut_item}" _openssl_ut_item)
+                string (REPLACE "-" "_" _openssl_ut_item "${_openssl_ut_item}")
+                list (APPEND _openssl_ut_no_by_default ${_openssl_ut_item})
+            endif ()
+        endforeach ()
+    endif ()
+    list (SORT _openssl_ut_no_by_default)
+    list (JOIN _openssl_ut_no_by_default " " _openssl_ut_no_by_default)
 
     # Run CMake again when these files change, so that the definitions below do not get stale.
     set_property (DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
@@ -58,7 +113,7 @@ if (OS_LINUX OR OS_DARWIN)
         "CH_ODBC_TEST_OPENSSL_BUILD_METADATA=\"${_openssl_ut_BUILD_METADATA}\""
         "CH_ODBC_TEST_OPENSSL_RELEASE_DATE=\"${_openssl_ut_RELEASE_DATE}\""
         "CH_ODBC_TEST_OPENSSL_NO_FEATURES=\"${_openssl_ut_no_features}\""
-        "CH_ODBC_TEST_OPENSSL_DISABLED_BY_DEFAULT=\"${_openssl_ut_disabled_by_default}\""
+        "CH_ODBC_TEST_OPENSSL_NO_BY_DEFAULT=\"${_openssl_ut_no_by_default}\""
         # -DOPENSSL_NO_ASM=ON: the portable C code was requested.
         "CH_ODBC_TEST_OPENSSL_NO_ASM_REQUESTED=${_openssl_ut_no_asm}"
     )

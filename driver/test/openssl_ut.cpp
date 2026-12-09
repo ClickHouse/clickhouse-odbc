@@ -7,7 +7,6 @@
 #include <openssl/x509v3.h>
 #include <gtest/gtest.h>
 
-#include <cctype>
 #include <iterator>
 #include <memory>
 #include <set>
@@ -252,31 +251,22 @@ TEST(BundledOpenSSL, DisablesOnlyTheReviewedFeatures) {
 }
 
 TEST(BundledOpenSSL, DisablesWhatOpenSSLDisablesByDefault) {
-    // contrib/openssl/Configure lists the features that OpenSSL disables by default ("our %disabled"), and makes
-    // an OPENSSL_NO_* macro for each. configuration.h is generated once and kept, so after an update of the
-    // submodule, a feature that the new release disables by default stays enabled here until configuration.h is
-    // generated again (for example sslkeylog, new in 3.5: it writes the TLS secrets to the file that
-    // SSLKEYLOGFILE names).
-    const auto defaults = split(CH_ODBC_TEST_OPENSSL_DISABLED_BY_DEFAULT);
-    ASSERT_FALSE(defaults.empty()) << "no features read from contrib/openssl/Configure: review driver/test/CMakeLists.txt";
-    // Configure makes no macro for these (the list next to "openssl_feature_defines" in Configure).
-    const std::set<std::string> no_macro{
-        "buildtest-c++", "dynamic-engine", "fips", "legacy", "makedepend", "module", "pic", "shared", "sse2", "threads"};
+    // contrib/openssl/Configure disables some features by default (`our %disabled`, and the features that those
+    // disable in turn), with an OPENSSL_NO_* macro for each. configuration.h is generated once and kept, so after
+    // an update of the submodule, a feature that the new release disables by default stays enabled here until
+    // configuration.h is generated again (for example sslkeylog, new in 3.5: it writes the TLS secrets to the
+    // file that SSLKEYLOGFILE names). driver/test/CMakeLists.txt reads the macros from Configure.
+    const auto defaults = split(CH_ODBC_TEST_OPENSSL_NO_BY_DEFAULT);
+    ASSERT_FALSE(defaults.empty()) << "a part of contrib/openssl/Configure was not found: review driver/test/CMakeLists.txt";
 
     const auto build = split(CH_ODBC_TEST_OPENSSL_NO_FEATURES);
     std::set<std::string> enabled;
-    for (const auto & feature : defaults) {
-        if (no_macro.count(feature))
-            continue;
-        std::string macro;
-        for (const char c : feature)
-            macro += c == '-' ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    for (const auto & macro : defaults) {
         if (build.count(macro) == 0)
             enabled.insert(macro);
     }
-    EXPECT_TRUE(enabled.empty()) << "OpenSSL disables these by default, and this build enables them: OPENSSL_NO_*"
-                                 << missingFrom(enabled, {}) << "; generate configuration.h again (see the Configure command in"
-                                 << " contrib/openssl-cmake/CMakeLists.txt) and review the change";
+    EXPECT_TRUE(enabled.empty()) << "OpenSSL disables these by default, and this build enables them: OPENSSL_NO_*" << missingFrom(enabled, {})
+                                 << "; generate configuration.h again with OpenSSL's Configure, and review the change";
 }
 
 TEST(BundledOpenSSL, UsesTheBuildDescriptionOfThePlatform) {
