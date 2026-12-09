@@ -155,6 +155,10 @@ The general requirements for building the driver from sources are as follows:
 
 Additional requirements exist for each platform, which also depend on whether packaging and/or testing is performed.
 
+Clone the repo without `--recursive`, and initialize the submodules with `git submodule update --init`, as in the steps below. A recursive clone also clones the test submodules of the bundled OpenSSL, which the build does not use.
+
+A clone made before the bundled OpenSSL came from upstream still fetches `contrib/openssl` from the ClickHouse fork. Run `git submodule sync contrib/openssl` once in it, before `git submodule update --init`.
+
 See the exact steps for each platform in the corresponding section below:
 
 - [Building from sources: Windows](#building-from-sources-windows)
@@ -342,7 +346,8 @@ All of the following commands have to be issued in Visual Studio Command Prompt:
 Clone the repo with submodules:
 
 ```sh
-git clone --recursive git@github.com:ClickHouse/clickhouse-odbc.git
+git clone git@github.com:ClickHouse/clickhouse-odbc.git
+git -C clickhouse-odbc submodule update --init
 ```
 
 Enter the cloned source tree, create a temporary build folder, and generate the solution and project files in it:
@@ -423,10 +428,11 @@ brew install git cmake make unixodbc
 
 #### Build steps <!-- omit in toc -->
 
-Clone the repo recursively with submodules:
+Clone the repo with submodules:
 
 ```sh
-git clone --recursive git@github.com:ClickHouse/clickhouse-odbc.git
+git clone git@github.com:ClickHouse/clickhouse-odbc.git
+git -C clickhouse-odbc submodule update --init
 ```
 
 Enter the cloned source tree, create a temporary build folder, and generate a Makefile for the project in it:
@@ -498,7 +504,8 @@ scl enable devtoolset-11 -- bash
 Clone the repo with submodules:
 
 ```sh
-git clone --recursive git@github.com:ClickHouse/clickhouse-odbc.git
+git clone git@github.com:ClickHouse/clickhouse-odbc.git
+(cd clickhouse-odbc && git submodule update --init)
 ```
 
 Enter the cloned source tree, create a temporary build folder, and generate a Makefile for the project in it:
@@ -558,7 +565,8 @@ On Ubuntu 22.04 and older, the system assembler and Clang are too old for the bu
 Clone the repo with submodules:
 
 ```sh
-git clone --recursive git@github.com:ClickHouse/clickhouse-odbc.git
+git clone git@github.com:ClickHouse/clickhouse-odbc.git
+git -C clickhouse-odbc submodule update --init
 ```
 
 Enter the cloned source tree, create a temporary build folder, and generate a Makefile for the project in it:
