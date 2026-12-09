@@ -1,3 +1,50 @@
+# On Linux and macOS, curl uses the OpenSSL that contrib/openssl-cmake builds (on Windows, Schannel).
+# openssl_ut.cpp checks that library against these values from contrib/openssl and contrib/openssl-cmake.
+if (OS_LINUX OR OS_DARWIN)
+    file (STRINGS "${PROJECT_SOURCE_DIR}/contrib/openssl/VERSION.dat" _openssl_ut_lines REGEX "^[A-Z_]+=")
+    foreach (_openssl_ut_line IN LISTS _openssl_ut_lines)
+        if (_openssl_ut_line MATCHES "^([A-Z_]+)=\"?([^\"]*)\"?$")
+            set (_openssl_ut_${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+        endif ()
+    endforeach ()
+
+    # The OPENSSL_NO_* macros of the build: the generated configuration.h, and the definitions of
+    # contrib/openssl-cmake and of its targets.
+    file (STRINGS "${PROJECT_SOURCE_DIR}/contrib/openssl-cmake/common/include/openssl/configuration.h"
+        _openssl_ut_lines REGEX "^#[ \t]*define[ \t]+OPENSSL_NO_")
+    get_directory_property (_openssl_ut_definitions DIRECTORY "${PROJECT_SOURCE_DIR}/contrib/openssl-cmake" COMPILE_DEFINITIONS)
+    get_target_property (_openssl_ut_crypto_definitions crypto COMPILE_DEFINITIONS)
+    get_target_property (_openssl_ut_ssl_definitions ssl COMPILE_DEFINITIONS)
+    set (_openssl_ut_no_features)
+    foreach (_openssl_ut_item IN LISTS
+            _openssl_ut_lines _openssl_ut_definitions _openssl_ut_crypto_definitions _openssl_ut_ssl_definitions)
+        if (_openssl_ut_item MATCHES "^(#[ \t]*define[ \t]+)?OPENSSL_NO_([A-Z0-9_]+)")
+            list (APPEND _openssl_ut_no_features ${CMAKE_MATCH_2})
+        endif ()
+    endforeach ()
+    list (REMOVE_DUPLICATES _openssl_ut_no_features)
+    list (SORT _openssl_ut_no_features)
+    list (JOIN _openssl_ut_no_features " " _openssl_ut_no_features)
+
+    if (OPENSSL_NO_ASM)
+        set (_openssl_ut_no_asm 1)
+    else ()
+        set (_openssl_ut_no_asm 0)
+    endif ()
+
+    set (OPENSSL_UT_DEFINITIONS
+        "CH_ODBC_TEST_OPENSSL_VERSION_MAJOR=${_openssl_ut_MAJOR}"
+        "CH_ODBC_TEST_OPENSSL_VERSION_MINOR=${_openssl_ut_MINOR}"
+        "CH_ODBC_TEST_OPENSSL_VERSION_PATCH=${_openssl_ut_PATCH}"
+        "CH_ODBC_TEST_OPENSSL_PRE_RELEASE_TAG=\"${_openssl_ut_PRE_RELEASE_TAG}\""
+        "CH_ODBC_TEST_OPENSSL_BUILD_METADATA=\"${_openssl_ut_BUILD_METADATA}\""
+        "CH_ODBC_TEST_OPENSSL_RELEASE_DATE=\"${_openssl_ut_RELEASE_DATE}\""
+        "CH_ODBC_TEST_OPENSSL_NO_FEATURES=\"${_openssl_ut_no_features}\""
+        # -DOPENSSL_NO_ASM=ON: the portable C code was requested.
+        "CH_ODBC_TEST_OPENSSL_NO_ASM_REQUESTED=${_openssl_ut_no_asm}"
+    )
+endif ()
+
 function (declare_odbc_test_targets libname UNICODE)
     if (UNICODE)
         set (WIDECHAR_SUFFIX w)
@@ -33,6 +80,12 @@ function (declare_odbc_test_targets libname UNICODE)
         PRIVATE ${libname}-impl
         PRIVATE gtest
     )
+
+    if (OS_LINUX OR OS_DARWIN)
+        target_sources (${libname}-ut PRIVATE openssl_ut.cpp)
+        target_link_libraries (${libname}-ut PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_compile_definitions (${libname}-ut PRIVATE ${OPENSSL_UT_DEFINITIONS})
+    endif ()
 
     add_test (NAME ${libname}-ut COMMAND ${libname}-ut)
 
