@@ -149,6 +149,7 @@ function (declare_odbc_test_targets libname UNICODE)
         statement_parameter_binding_ut.cpp
         type_info_ut.cpp
         type_mapping_ut.cpp
+        api_errors_ut.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
@@ -228,6 +229,7 @@ function (declare_odbc_test_targets libname UNICODE)
         connection_attributes_it.cpp
         cursor_api_it.cpp
         descriptors_it.cpp
+        api_errors_it.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
