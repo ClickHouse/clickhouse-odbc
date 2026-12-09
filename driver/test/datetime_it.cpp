@@ -212,7 +212,11 @@ INSTANTIATE_TEST_SUITE_P(
             "toNullable(toDate('2020-03-25'))", SQL_TYPE_DATE,
             "2020-03-25", SQL_TIMESTAMP_STRUCT{2020, 3, 25, 0, 0, 0, 0}
         },
-        DateTimeParams{"Date_min_TZ_East", "RowBinaryWithNamesAndTypes", "Pacific/Kiritimati",
+        DateTimeParams{"Date_TZ_East", "RowBinaryWithNamesAndTypes", "Asia/Tokyo",
+            "toDate('2020-03-25')", SQL_TYPE_DATE,
+            "2020-03-25", SQL_TIMESTAMP_STRUCT{2020, 3, 25, 0, 0, 0, 0}
+        },
+        DateTimeParams{"Date_min_TZ_Kiritimati", "RowBinaryWithNamesAndTypes", "Pacific/Kiritimati",
             "toDate('1970-01-01')", SQL_TYPE_DATE,
             "1970-01-01", SQL_TIMESTAMP_STRUCT{1970, 1, 1, 0, 0, 0, 0}
         },
