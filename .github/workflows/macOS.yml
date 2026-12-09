@@ -90,10 +90,17 @@ jobs:
         brew install gcc gdb
         export COMPILER_PATH=$(brew prefix gcc)/bin
 
+    - name: Generate the TLS test certificates
+      run: ${{ github.workspace }}/source/test/tls/gen-certs.sh
+
     - name: Start ClickHouse server in background
       run: |
         curl https://clickhouse.com | bash
         sudo ./clickhouse install
+        # The TLS endpoints of the TLS integration tests (test/tls/server-config.xml). The config.d files
+        # merge in the order of their names, so tls.xml overrides the openssl.xml of `clickhouse install`.
+        sudo cp -R ${{ github.workspace }}/source/test/tls/certs /etc/clickhouse-server/certs
+        sudo cp ${{ github.workspace }}/source/test/tls/server-config.xml /etc/clickhouse-server/config.d/tls.xml
         sudo ./clickhouse start
 
     - name: Configure
@@ -115,7 +122,8 @@ jobs:
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
         -DODBC_PROVIDER=${{ matrix.odbc_provider }} \
         -DTEST_DSN_LIST="$dsn_string" \
-        -DBUILD_TESTING=YES
+        -DBUILD_TESTING=YES \
+        -DCH_ODBC_TEST_TLS=ON
 
     - name: Build
       run: cmake --build ${{ github.workspace }}/build --config ${{ matrix.build_type }} --parallel "$(sysctl -n hw.ncpu)"
@@ -281,7 +289,7 @@ jobs:
         if [[ "${{ matrix.odbc_provider }}" == "iODBC" ]]; then
           export GTEST_FILTER="-PerformanceTest.*"
         fi
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)'
+        ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
     - name: Test - Run C++ integration tests in the Cloud
       timeout-minutes: 30
@@ -296,6 +304,33 @@ jobs:
       run: |
         bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
           "ClickHouse AWS ANSI ZSTD" "ClickHouse AWS Unicode ZSTD"
+
+    - name: Test - Run C++ TLS integration tests
+      working-directory: ${{ github.workspace }}/build
+      env:
+        CH_ODBC_TLS_TEST_URL_TEST_CA: https://localhost:8443
+        CH_ODBC_TLS_TEST_URL_OTHER_CA: https://localhost:8444
+        CH_ODBC_TLS_TEST_URL_WRONG_HOST: https://localhost:8445
+        CH_ODBC_TLS_TEST_URL_CLIENT_CERTIFICATE: https://localhost:8446
+        CH_ODBC_TLS_TEST_CERTS: ${{ github.workspace }}/source/test/tls/certs
+      run: |
+        # The case SystemStore needs the test CA in the default store of the bundled OpenSSL
+        # (OPENSSLDIR=/etc/ssl; OpenSSL does not read the macOS keychain). It goes into the hashed
+        # directory /etc/ssl/certs, and is removed again after the tests.
+        ca=/etc/ssl/certs/$(openssl x509 -hash -noout -in "$CH_ODBC_TLS_TEST_CERTS/ca.crt").0
+        if [[ -e $ca ]]; then
+          echo "::error::$ca exists already"
+          exit 1
+        fi
+        sudo cp "$CH_ODBC_TLS_TEST_CERTS/ca.crt" "$ca"
+        status=0
+        ctest --output-on-failure --no-tests=error --build-config ${{ matrix.build_type }} -L tls || status=$?
+        sudo rm "$ca"
+        if [[ $status -ne 0 ]]; then
+          # The endpoints that the server listens on, and the ones that it could not open.
+          sudo grep -E 'Listening for|Listen .* failed' /var/log/clickhouse-server/clickhouse-server.log || true
+        fi
+        exit $status
 
     - name: Drop Test Database
       if: always() && env.CLOUD_TESTS_ENABLED == 'true' && env.TEST_DATABASE != ''

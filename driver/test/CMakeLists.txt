@@ -1,3 +1,129 @@
+# On Linux and macOS, curl uses the OpenSSL that contrib/openssl-cmake builds (on Windows, Schannel).
+# openssl_ut.cpp checks that library against these values from contrib/openssl and contrib/openssl-cmake.
+if (OS_LINUX OR OS_DARWIN)
+    file (STRINGS "${PROJECT_SOURCE_DIR}/contrib/openssl/VERSION.dat" _openssl_ut_lines REGEX "^[A-Z_]+=")
+    foreach (_openssl_ut_line IN LISTS _openssl_ut_lines)
+        if (_openssl_ut_line MATCHES "^([A-Z_]+)=\"?([^\"]*)\"?$")
+            set (_openssl_ut_${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+        endif ()
+    endforeach ()
+
+    # The OPENSSL_NO_* macros of the build: the generated configuration.h, and the definitions of
+    # contrib/openssl-cmake and of its targets.
+    file (STRINGS "${PROJECT_SOURCE_DIR}/contrib/openssl-cmake/common/include/openssl/configuration.h"
+        _openssl_ut_lines REGEX "^#[ \t]*define[ \t]+OPENSSL_NO_")
+    get_directory_property (_openssl_ut_definitions DIRECTORY "${PROJECT_SOURCE_DIR}/contrib/openssl-cmake" COMPILE_DEFINITIONS)
+    get_target_property (_openssl_ut_crypto_definitions crypto COMPILE_DEFINITIONS)
+    get_target_property (_openssl_ut_ssl_definitions ssl COMPILE_DEFINITIONS)
+    set (_openssl_ut_no_features)
+    foreach (_openssl_ut_item IN LISTS
+            _openssl_ut_lines _openssl_ut_definitions _openssl_ut_crypto_definitions _openssl_ut_ssl_definitions)
+        if (_openssl_ut_item MATCHES "^(#[ \t]*define[ \t]+)?OPENSSL_NO_([A-Z0-9_]+)")
+            list (APPEND _openssl_ut_no_features ${CMAKE_MATCH_2})
+        endif ()
+    endforeach ()
+    list (REMOVE_DUPLICATES _openssl_ut_no_features)
+    list (SORT _openssl_ut_no_features)
+    list (JOIN _openssl_ut_no_features " " _openssl_ut_no_features)
+
+    # The OPENSSL_NO_* macros that OpenSSL's Configure makes by default: for the features of `our %disabled`
+    # (`"<name>" => "default"`) and the features that those disable in turn (the entries of `@disable_cascades`
+    # with a quoted name and quoted names in the list), except the names that Configure makes no macro for (the
+    # list next to `openssl_feature_defines`; a deprecated name there only gives a false failure). Empty if a part
+    # of Configure or its end is not found (the end markers occur once after their start). Not here: features that
+    # Configure disables by its target logic or by a conditional cascade (`sub { ... } => [...]`), and lists
+    # written as `qw()`, an array or `grep()`.
+    file (READ "${PROJECT_SOURCE_DIR}/contrib/openssl/Configure" _openssl_ut_configure)
+    function (_openssl_ut_configure_part start end out)
+        # From <start> to the first <end> after it, without the Perl comments. Empty if one of them is not found.
+        set (_part)
+        string (FIND "${_openssl_ut_configure}" "${start}" _begin)
+        if (_begin GREATER -1)
+            string (SUBSTRING "${_openssl_ut_configure}" ${_begin} -1 _rest)
+            string (REGEX REPLACE "#[^\n]*" "" _rest "${_rest}")
+            string (FIND "${_rest}" "${end}" _end)
+            if (_end GREATER -1)
+                string (SUBSTRING "${_rest}" 0 ${_end} _part)
+            endif ()
+        endif ()
+        set (${out} "${_part}" PARENT_SCOPE)
+    endfunction ()
+
+    _openssl_ut_configure_part ("our %disabled = (" "\n                );" _openssl_ut_part)
+    string (REGEX MATCHALL "\"[a-z0-9_+.-]+\"[ \t\n]*=>[ \t\n]*\"default\"" _openssl_ut_lines "${_openssl_ut_part}")
+    set (_openssl_ut_default_features)
+    foreach (_openssl_ut_item IN LISTS _openssl_ut_lines)
+        string (REGEX REPLACE "^\"([^\"]+)\".*$" "\\1" _openssl_ut_item "${_openssl_ut_item}")
+        list (APPEND _openssl_ut_default_features ${_openssl_ut_item})
+    endforeach ()
+
+    _openssl_ut_configure_part ("my @disable_cascades = (" "\n    );" _openssl_ut_part)
+    string (REGEX MATCHALL "\"[a-z0-9_+.-]+\"[ \t\n]*=>[ \t\n]*\\[[^]]*\\]" _openssl_ut_lines "${_openssl_ut_part}")
+    set (_openssl_ut_cascades)
+    foreach (_openssl_ut_item IN LISTS _openssl_ut_lines)
+        string (REGEX MATCHALL "\"[a-z0-9_+.-]+\"" _openssl_ut_names "${_openssl_ut_item}")
+        string (REPLACE "\"" "" _openssl_ut_names "${_openssl_ut_names}")
+        list (POP_FRONT _openssl_ut_names _openssl_ut_name)
+        list (APPEND _openssl_ut_cascade_${_openssl_ut_name} ${_openssl_ut_names})
+        list (APPEND _openssl_ut_cascades ${_openssl_ut_name})
+    endforeach ()
+    set (_openssl_ut_changed TRUE)
+    while (_openssl_ut_changed)
+        set (_openssl_ut_changed FALSE)
+        foreach (_openssl_ut_item IN LISTS _openssl_ut_default_features)
+            foreach (_openssl_ut_name IN LISTS _openssl_ut_cascade_${_openssl_ut_item})
+                if (NOT _openssl_ut_name IN_LIST _openssl_ut_default_features)
+                    list (APPEND _openssl_ut_default_features ${_openssl_ut_name})
+                    set (_openssl_ut_changed TRUE)
+                endif ()
+            endforeach ()
+        endforeach ()
+    endwhile ()
+
+    _openssl_ut_configure_part ("if (!grep { $what eq $_ } (" " )) {" _openssl_ut_part)
+    string (REGEX MATCHALL "'[a-z0-9_+.-]+'" _openssl_ut_no_macro "${_openssl_ut_part}")
+    string (REPLACE "'" "" _openssl_ut_no_macro "${_openssl_ut_no_macro}")
+
+    set (_openssl_ut_no_by_default)
+    if (_openssl_ut_default_features AND _openssl_ut_cascades AND _openssl_ut_no_macro)
+        foreach (_openssl_ut_item IN LISTS _openssl_ut_default_features)
+            if (NOT _openssl_ut_item IN_LIST _openssl_ut_no_macro)
+                string (TOUPPER "${_openssl_ut_item}" _openssl_ut_item)
+                string (REPLACE "-" "_" _openssl_ut_item "${_openssl_ut_item}")
+                list (APPEND _openssl_ut_no_by_default ${_openssl_ut_item})
+            endif ()
+        endforeach ()
+    endif ()
+    list (SORT _openssl_ut_no_by_default)
+    list (JOIN _openssl_ut_no_by_default " " _openssl_ut_no_by_default)
+
+    # Run CMake again when these files change, so that the definitions below do not get stale.
+    set_property (DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${PROJECT_SOURCE_DIR}/contrib/openssl/VERSION.dat"
+        "${PROJECT_SOURCE_DIR}/contrib/openssl/Configure"
+        "${PROJECT_SOURCE_DIR}/contrib/openssl-cmake/common/include/openssl/configuration.h"
+    )
+
+    if (OPENSSL_NO_ASM)
+        set (_openssl_ut_no_asm 1)
+    else ()
+        set (_openssl_ut_no_asm 0)
+    endif ()
+
+    set (OPENSSL_UT_DEFINITIONS
+        "CH_ODBC_TEST_OPENSSL_VERSION_MAJOR=${_openssl_ut_MAJOR}"
+        "CH_ODBC_TEST_OPENSSL_VERSION_MINOR=${_openssl_ut_MINOR}"
+        "CH_ODBC_TEST_OPENSSL_VERSION_PATCH=${_openssl_ut_PATCH}"
+        "CH_ODBC_TEST_OPENSSL_PRE_RELEASE_TAG=\"${_openssl_ut_PRE_RELEASE_TAG}\""
+        "CH_ODBC_TEST_OPENSSL_BUILD_METADATA=\"${_openssl_ut_BUILD_METADATA}\""
+        "CH_ODBC_TEST_OPENSSL_RELEASE_DATE=\"${_openssl_ut_RELEASE_DATE}\""
+        "CH_ODBC_TEST_OPENSSL_NO_FEATURES=\"${_openssl_ut_no_features}\""
+        "CH_ODBC_TEST_OPENSSL_NO_BY_DEFAULT=\"${_openssl_ut_no_by_default}\""
+        # -DOPENSSL_NO_ASM=ON: the portable C code was requested.
+        "CH_ODBC_TEST_OPENSSL_NO_ASM_REQUESTED=${_openssl_ut_no_asm}"
+    )
+endif ()
+
 function (declare_odbc_test_targets libname UNICODE)
     if (UNICODE)
         set (WIDECHAR_SUFFIX w)
@@ -22,6 +148,8 @@ function (declare_odbc_test_targets libname UNICODE)
         performance_ut.cpp
         statement_parameter_binding_ut.cpp
         type_info_ut.cpp
+        type_mapping_ut.cpp
+        api_errors_ut.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
@@ -33,6 +161,12 @@ function (declare_odbc_test_targets libname UNICODE)
         PRIVATE ${libname}-impl
         PRIVATE gtest
     )
+
+    if (OS_LINUX OR OS_DARWIN)
+        target_sources (${libname}-ut PRIVATE openssl_ut.cpp)
+        target_link_libraries (${libname}-ut PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        target_compile_definitions (${libname}-ut PRIVATE ${OPENSSL_UT_DEFINITIONS})
+    endif ()
 
     add_test (NAME ${libname}-ut COMMAND ${libname}-ut)
 
@@ -87,11 +221,15 @@ function (declare_odbc_test_targets libname UNICODE)
         statement_parameters_it.cpp
         performance_it.cpp
         type_info_it.cpp
+        result_formats_it.cpp
         authentication_it.cpp
         error_handling_it.cpp
         scalar_functions_it.cpp
         sql_compatibility_settings_it.cpp
         connection_attributes_it.cpp
+        cursor_api_it.cpp
+        descriptors_it.cpp
+        api_errors_it.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
