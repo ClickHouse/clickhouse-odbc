@@ -23,8 +23,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -72,6 +75,82 @@ std::string repeat(const std::string & text, std::size_t count) {
     return result;
 }
 
+// A name in back quotes, for a query (ClickHouse escapes '\' and '`' in it with '\').
+std::string quoteIdentifier(const std::string & name) {
+    std::string quoted = "`";
+    for (char c : name) {
+        if (c == '\\' || c == '`')
+            quoted += '\\';
+        quoted += c;
+    }
+    return quoted + "`";
+}
+
+// A URL-decoded part of a query string, as Poco::URI::getQueryParameters decodes it: '+' is a
+// space, and %XX is the byte XX.
+std::string urlDecode(const std::string & text) {
+    const auto hexValue = [](char c) -> int {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F')
+            return c - 'A' + 10;
+        return -1;
+    };
+
+    std::string decoded;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '+') {
+            decoded += ' ';
+        }
+        else if (text[i] == '%' && i + 2 < text.size() && hexValue(text[i + 1]) >= 0 && hexValue(text[i + 2]) >= 0) {
+            decoded += static_cast<char>(hexValue(text[i + 1]) * 16 + hexValue(text[i + 2]));
+            i += 2;
+        }
+        else {
+            decoded += text[i];
+        }
+    }
+    return decoded;
+}
+
+// A random part for the names of the tables of this process, the same for all its tests.
+const std::string & processId() {
+    static const std::string id = [] {
+        std::random_device device;
+        const std::uint64_t value = (static_cast<std::uint64_t>(device()) << 32)
+            ^ device()
+            ^ static_cast<std::uint64_t>(std::chrono::system_clock::now().time_since_epoch().count());
+        char text[17] = {};
+        std::snprintf(text, sizeof(text), "%016llx", static_cast<unsigned long long>(value));
+        return std::string(text);
+    }();
+    return id;
+}
+
+// The calendar fields of a date and time value.
+struct DateTimeFields {
+    int year = 0;
+    int month = 0;
+    int day = 0;
+    int hour = 0;
+    int minute = 0;
+    int second = 0;
+};
+
+// The fields of a Unix time in the local time zone of this process.
+DateTimeFields localFields(std::int64_t unix_time) {
+    const auto time = static_cast<std::time_t>(unix_time);
+    std::tm local = {};
+#if defined(_WIN32)
+    localtime_s(&local, &time);
+#else
+    localtime_r(&time, &local);
+#endif
+    return {local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec};
+}
+
 class NanodbcTest
     : public ::testing::Test
 {
@@ -87,16 +166,14 @@ protected:
         }
     }
 
-    // Creates a table of this test, with a name that is different for each DSN, so that the test
-    // programs of different DSNs can run at the same time on one database.
+    // Creates a table of this test. The name has a random part that is the same for all tests of
+    // the process, so that test programs that run at the same time on one database (with other
+    // DSNs, or as other shards) never use the same table. The test drops only the tables that it
+    // created.
     std::string createTable(const std::string & name, const std::string & columns) {
-        std::string table = "nanodbc_it_" + name + "_";
-        for (unsigned char c : TestEnvironment::getInstance().getDSN())
-            table += std::isalnum(c) ? static_cast<char>(std::tolower(c)) : '_';
-
-        nanodbc::just_execute(connection, "DROP TABLE IF EXISTS " + table);
-        created_tables.push_back(table);
+        const std::string table = "nanodbc_it_" + name + "_" + processId();
         nanodbc::just_execute(connection, "CREATE TABLE " + table + " (" + columns + ") ENGINE = MergeTree ORDER BY tuple()");
+        created_tables.push_back(table);
         return table;
     }
 
@@ -107,29 +184,41 @@ protected:
     }
 
     // The result format of the DSN (README, "URL query string"): the parameter default_format of
-    // the query string of its Url, or ODBCDriver2. The test DSNs write the parameter as it is,
-    // without URL encoding.
+    // the query string of its Url, or ODBCDriver2. As the driver does (Poco::URI::getQueryParameters
+    // in driver/connection.cpp), the name and the value are URL-decoded with '+' as a space, and the
+    // name is compared without case. With more than one such parameter, the server selects the
+    // format: the result is empty (unknown).
     static std::string resultFormat() {
         const auto & dsn = TestEnvironment::getInstance().getDSN();
         char url[4096] = {};
         SQLGetPrivateProfileString(dsn.c_str(), "Url", "", url, sizeof(url), "ODBC.INI");
 
-        const std::string text = url;
+        std::string text = url;
+        text = text.substr(0, text.find('#'));
         const auto query_start = text.find('?');
-        if (query_start != std::string::npos) {
-            std::size_t start = query_start + 1;
-            while (start <= text.size()) {
-                auto end = text.find('&', start);
-                if (end == std::string::npos)
-                    end = text.size();
-                const auto parameter = text.substr(start, end - start);
-                const auto equals = parameter.find('=');
-                if (equals != std::string::npos && toLower(parameter.substr(0, equals)) == "default_format")
-                    return parameter.substr(equals + 1);
-                start = end + 1;
+        if (query_start == std::string::npos)
+            return "ODBCDriver2";
+
+        std::string format = "ODBCDriver2";
+        int count = 0;
+        std::size_t start = query_start + 1;
+        while (start < text.size()) {
+            auto end = text.find('&', start);
+            if (end == std::string::npos)
+                end = text.size();
+            const auto parameter = text.substr(start, end - start);
+            const auto equals = parameter.find('=');
+            const auto name = urlDecode(parameter.substr(0, equals));
+            if (toLower(name) == "default_format") {
+                format = equals == std::string::npos ? std::string() : urlDecode(parameter.substr(equals + 1));
+                ++count;
             }
+            start = end + 1;
         }
-        return "ODBCDriver2";
+        if (count > 1)
+            return std::string();
+        // An empty value is the default format too (driver/connection.cpp).
+        return format.empty() ? "ODBCDriver2" : format;
     }
 
     nanodbc::connection connection;
@@ -221,11 +310,11 @@ TEST_F(NanodbcTest, ReadsManyRows) {
     {
         // Names with the database, as some BI tools write them. Each group has one row, so the
         // sum is the id.
-        const auto database = readString(connection, "SELECT currentDatabase()");
-        const auto column = "`" + database + "`.`" + table + "`.";
+        const auto qualified_table = quoteIdentifier(readString(connection, "SELECT currentDatabase()")) + "." + quoteIdentifier(table);
+        const auto column = qualified_table + ".";
         auto result = nanodbc::execute(connection,
             "SELECT " + column + "`str` AS `platform`, SUM(" + column + "`id`) AS `sum_installs_ok` "
-            "FROM `" + database + "`.`" + table + "` GROUP BY `str`");
+            "FROM " + qualified_table + " GROUP BY `str`");
         ASSERT_EQ(result.columns(), 2);
         EXPECT_EQ(result.column_name(0), "platform");
         EXPECT_EQ(result.column_name(1), "sum_installs_ok");
@@ -306,6 +395,25 @@ TEST_F(NanodbcTest, ReadsStringsOfDifferentLengths) {
         std::sort(names.begin(), names.end());
         const auto duplicate = std::adjacent_find(names.begin(), names.end());
         EXPECT_TRUE(duplicate == names.end()) << "read twice: " << *duplicate;
+    }
+}
+
+TEST_F(NanodbcTest, ReadsLongValues) {
+    // Values of 1,000 to 3,800 bytes, each with a constant column after it, one row at a time and
+    // in one rowset. With StringMaxLength=4000, each value fits in the buffer that nanodbc binds for
+    // the column.
+    nanodbc::connection long_strings(connectionString(";StringMaxLength=4000"));
+
+    Rows expected;
+    for (int row = 0; row < 5; ++row)
+        expected.push_back({std::to_string(row), std::string(1000 + 700 * row, static_cast<char>('a' + row)), "ABC"});
+
+    for (long rowset_size : {1L, 5L}) {
+        SCOPED_TRACE("rowset size " + std::to_string(rowset_size));
+        auto result = nanodbc::execute(long_strings,
+            "SELECT number, repeat(char(97 + number), 1000 + 700 * number), 'ABC' FROM numbers(5)", rowset_size);
+        ASSERT_EQ(result.column_size(1), 4000);
+        EXPECT_EQ(readRows(result), expected);
     }
 }
 
@@ -401,9 +509,10 @@ TEST_F(NanodbcTest, ReadsIntegerLimits) {
     auto expected = values;
     expected.insert(expected.end(), {"127", "32767", "2147483647", "9223372036854775807"});
 
-    auto result = nanodbc::execute(connection, query);
-    // The driver reports the integer types as integer SQL types (README, HugeIntAsString), so
-    // nanodbc reads them as integers, not as text.
+    // With HugeIntAsString=off (a DSN can set it on), the driver reports the integer types as
+    // integer SQL types (README), so nanodbc reads them as integers, not as text.
+    nanodbc::connection integers(connectionString(string_max_length + ";HugeIntAsString=off"));
+    auto result = nanodbc::execute(integers, query);
     for (short column = 0; column < result.columns(); ++column) {
         const auto type = result.column_datatype(column);
         EXPECT_TRUE(type == SQL_TINYINT || type == SQL_SMALLINT || type == SQL_INTEGER || type == SQL_BIGINT)
@@ -418,8 +527,11 @@ TEST_F(NanodbcTest, ReadsIntegerArithmetic) {
 }
 
 TEST_F(NanodbcTest, ReadsDateValues) {
-    if (resultFormat() != "ODBCDriver2")
-        GTEST_SKIP() << "RowBinaryWithNamesAndTypes does not read every type yet (#515)";
+    // Only with ODBCDriver2. RowBinaryWithNamesAndTypes does not read Date32 yet (#515), and in a
+    // local time zone west of UTC, it reads a Date as the day before.
+    const auto format = resultFormat();
+    if (format != "ODBCDriver2")
+        GTEST_SKIP() << "The result format is " << (format.empty() ? "unknown" : format);
 
     auto result = nanodbc::execute(connection, "SELECT toDate('2020-01-02'), toDate32('1900-01-01')");
     ASSERT_TRUE(result.next());
@@ -436,45 +548,52 @@ TEST_F(NanodbcTest, ReadsDateValues) {
 }
 
 TEST_F(NanodbcTest, ReadsDateTimeValues) {
-    // With the result format ODBCDriver2, the driver presents date and time values in the time zone
-    // of the server; RowBinaryWithNamesAndTypes converts them to the local time zone (README).
+    // The driver presents date and time values in the time zone of the server with ODBCDriver2,
+    // and in the local time zone with RowBinaryWithNamesAndTypes (README, the note after the table
+    // of the URL query string). Each query gives the value, its Unix time, and its fields in the
+    // time zone of the server.
     const auto format = resultFormat();
-    if (format != "ODBCDriver2")
-        GTEST_SKIP() << "The expected values are in the time zone of the server, the format is " << format;
+    if (format != "ODBCDriver2" && format != "RowBinaryWithNamesAndTypes")
+        GTEST_SKIP() << "The result format is " << (format.empty() ? "unknown" : format);
 
-    {
-        auto result = nanodbc::execute(connection, "SELECT toDateTime('2020-01-02 03:04:05')");
-        ASSERT_TRUE(result.next());
+    const auto expectFields = [&](nanodbc::result & result, const DateTimeFields & server_fields) {
+        const auto expected = (format == "ODBCDriver2" ? server_fields : localFields(result.get<std::int64_t>(1)));
 
         const auto timestamp = result.get<nanodbc::timestamp>(0);
-        EXPECT_EQ(timestamp.year, 2020);
-        EXPECT_EQ(timestamp.month, 1);
-        EXPECT_EQ(timestamp.day, 2);
-        EXPECT_EQ(timestamp.hour, 3);
-        EXPECT_EQ(timestamp.min, 4);
-        EXPECT_EQ(timestamp.sec, 5);
+        EXPECT_EQ(timestamp.year, expected.year);
+        EXPECT_EQ(timestamp.month, expected.month);
+        EXPECT_EQ(timestamp.day, expected.day);
+        EXPECT_EQ(timestamp.hour, expected.hour);
+        EXPECT_EQ(timestamp.min, expected.minute);
+        EXPECT_EQ(timestamp.sec, expected.second);
         EXPECT_EQ(timestamp.fract, 0);
+
+        // nanodbc converts the timestamp that it read to a date.
+        const auto date = result.get<nanodbc::date>(0);
+        EXPECT_EQ(date.year, expected.year);
+        EXPECT_EQ(date.month, expected.month);
+        EXPECT_EQ(date.day, expected.day);
+    };
+
+    {
+        auto result = nanodbc::execute(connection, "SELECT toDateTime('2020-01-02 03:04:05') AS x, toUnixTimestamp(x)");
+        ASSERT_TRUE(result.next());
+        expectFields(result, {2020, 1, 2, 3, 4, 5});
     }
 
     // The driver replaces the escape sequence {fn current_timestamp} with the current time of the
-    // server, so the value read must have the date and time parts that the server computes.
+    // server.
     const auto table = createTable("dates", "x DateTime");
     nanodbc::just_execute(connection, "INSERT INTO " + table + " VALUES ({fn current_timestamp})");
 
     auto result = nanodbc::execute(connection,
-        "SELECT x, toYear(x), toMonth(x), toDayOfMonth(x), toHour(x), toMinute(x), toSecond(x), "
+        "SELECT x, toUnixTimestamp(x), toYear(x), toMonth(x), toDayOfMonth(x), toHour(x), toMinute(x), toSecond(x), "
         "dateDiff('second', x, now()) FROM " + table);
     ASSERT_TRUE(result.next());
+    expectFields(result, {result.get<int>(2), result.get<int>(3), result.get<int>(4),
+        result.get<int>(5), result.get<int>(6), result.get<int>(7)});
 
-    const auto timestamp = result.get<nanodbc::timestamp>(0);
-    EXPECT_EQ(timestamp.year, result.get<int>(1));
-    EXPECT_EQ(timestamp.month, result.get<int>(2));
-    EXPECT_EQ(timestamp.day, result.get<int>(3));
-    EXPECT_EQ(timestamp.hour, result.get<int>(4));
-    EXPECT_EQ(timestamp.min, result.get<int>(5));
-    EXPECT_EQ(timestamp.sec, result.get<int>(6));
-
-    const auto age = result.get<std::int64_t>(7);
+    const auto age = result.get<std::int64_t>(8);
     EXPECT_GE(age, 0);
     EXPECT_LT(age, 600);
     EXPECT_FALSE(result.next());
