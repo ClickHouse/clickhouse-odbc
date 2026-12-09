@@ -7,6 +7,7 @@
 #include <openssl/x509v3.h>
 #include <gtest/gtest.h>
 
+#include <cctype>
 #include <iterator>
 #include <memory>
 #include <set>
@@ -196,8 +197,8 @@ TEST(BundledOpenSSL, ReadsTheDefaultCertificatesFromEtcSsl) {
 
 TEST(BundledOpenSSL, DisablesOnlyTheReviewedFeatures) {
     // The OPENSSL_NO_* macros of contrib/openssl-cmake/common/include/openssl/configuration.h, which OpenSSL's
-    // Configure generates, and of contrib/openssl-cmake/CMakeLists.txt. A feature that an OpenSSL update or a
-    // changed build description enables or disables must be reviewed, and then added here or removed.
+    // Configure generates, and of contrib/openssl-cmake/CMakeLists.txt. A feature that a changed configuration.h
+    // or CMakeLists.txt enables or disables must be reviewed, and then added here or removed.
     const std::set<std::string> expected{
         "ACVP_TESTS",
         "ASAN",
@@ -250,6 +251,34 @@ TEST(BundledOpenSSL, DisablesOnlyTheReviewedFeatures) {
                                 << "; review contrib/openssl-cmake (configuration.h and CMakeLists.txt)";
 }
 
+TEST(BundledOpenSSL, DisablesWhatOpenSSLDisablesByDefault) {
+    // contrib/openssl/Configure lists the features that OpenSSL disables by default ("our %disabled"), and makes
+    // an OPENSSL_NO_* macro for each. configuration.h is generated once and kept, so after an update of the
+    // submodule, a feature that the new release disables by default stays enabled here until configuration.h is
+    // generated again (for example sslkeylog, new in 3.5: it writes the TLS secrets to the file that
+    // SSLKEYLOGFILE names).
+    const auto defaults = split(CH_ODBC_TEST_OPENSSL_DISABLED_BY_DEFAULT);
+    ASSERT_FALSE(defaults.empty()) << "no features read from contrib/openssl/Configure: review driver/test/CMakeLists.txt";
+    // Configure makes no macro for these (the list next to "openssl_feature_defines" in Configure).
+    const std::set<std::string> no_macro{
+        "buildtest-c++", "dynamic-engine", "fips", "legacy", "makedepend", "module", "pic", "shared", "sse2", "threads"};
+
+    const auto build = split(CH_ODBC_TEST_OPENSSL_NO_FEATURES);
+    std::set<std::string> enabled;
+    for (const auto & feature : defaults) {
+        if (no_macro.count(feature))
+            continue;
+        std::string macro;
+        for (const char c : feature)
+            macro += c == '-' ? '_' : static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (build.count(macro) == 0)
+            enabled.insert(macro);
+    }
+    EXPECT_TRUE(enabled.empty()) << "OpenSSL disables these by default, and this build enables them: OPENSSL_NO_*"
+                                 << missingFrom(enabled, {}) << "; generate configuration.h again (see the Configure command in"
+                                 << " contrib/openssl-cmake/CMakeLists.txt) and review the change";
+}
+
 TEST(BundledOpenSSL, UsesTheBuildDescriptionOfThePlatform) {
     // buildinf.h comes from the platform directory that contrib/openssl-cmake/CMakeLists.txt selects, together
     // with the assembly sources and their definitions. "generic-no-asm" is the portable C code.
@@ -271,27 +300,27 @@ TEST(BundledOpenSSL, UsesTheBuildDescriptionOfThePlatform) {
     EXPECT_STREQ(OpenSSL_version(OPENSSL_PLATFORM), expected) << "review PLATFORM_DIRECTORY in contrib/openssl-cmake/CMakeLists.txt";
 }
 
-TEST(BundledOpenSSL, UsesTheAssemblyCode) {
-    // On Linux x86_64 and aarch64, contrib/openssl-cmake builds OpenSSL's assembly: with OPENSSL_CPUID_OBJ, the
-    // library detects the CPU capabilities, and selects its code paths by them. On macOS, it builds the portable
-    // C code (the Darwin parts of contrib/openssl-cmake/CMakeLists.txt).
-#if CH_ODBC_TEST_OPENSSL_NO_ASM_REQUESTED
-    const char * const prefix = nullptr;
-#elif defined(__linux__) && defined(__x86_64__)
-    const char * const prefix = "CPUINFO: OPENSSL_ia32cap=0x";
-#elif defined(__linux__) && defined(__aarch64__)
-    const char * const prefix = "CPUINFO: OPENSSL_armcap=0x";
-#else
-    const char * const prefix = nullptr;
-#endif
-    if (!prefix)
-        GTEST_SKIP() << "the bundled OpenSSL has no assembly code here: " << OpenSSL_version(OPENSSL_PLATFORM);
-
+TEST(BundledOpenSSL, DetectsTheCPUWhereItBuildsTheAssembly) {
+    // On Linux x86_64 and aarch64, contrib/openssl-cmake builds OpenSSL's assembly with OPENSSL_CPUID_OBJ: the
+    // library detects the CPU capabilities, and selects its code paths by them. On macOS (the Darwin parts of
+    // contrib/openssl-cmake/CMakeLists.txt) and with -DOPENSSL_NO_ASM=ON, it builds the portable C code, which
+    // detects nothing.
     const std::string info = OpenSSL_version(OPENSSL_CPU_INFO);
-    const std::size_t length = std::char_traits<char>::length(prefix);
-    const char * const review = "review the assembly sources and definitions in contrib/openssl-cmake/CMakeLists.txt";
-    ASSERT_EQ(info.substr(0, length), prefix) << info << ": " << review;
-    EXPECT_NE(std::stoull(info.substr(length), nullptr, 16), 0u) << info << ": " << review;
+#if CH_ODBC_TEST_OPENSSL_NO_ASM_REQUESTED || defined(__APPLE__)
+    EXPECT_EQ(info, "CPUINFO: N/A") << "review the assembly sources and definitions in contrib/openssl-cmake/CMakeLists.txt";
+#elif defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+#    if defined(__x86_64__)
+    const std::string prefix = "CPUINFO: OPENSSL_ia32cap=0x";
+#    else
+    const std::string prefix = "CPUINFO: OPENSSL_armcap=0x";
+#    endif
+    ASSERT_EQ(info.substr(0, prefix.size()), prefix)
+        << info << ": review the assembly sources and definitions in contrib/openssl-cmake/CMakeLists.txt";
+    EXPECT_NE(std::stoull(info.substr(prefix.size()), nullptr, 16), 0u)
+        << info << ": review the assembly sources and definitions in contrib/openssl-cmake/CMakeLists.txt";
+#else
+    GTEST_SKIP() << "no build description of contrib/openssl-cmake is expected for this platform: " << info;
+#endif
 }
 
 class BundledOpenSSLHandshake : public ::testing::TestWithParam<int> {

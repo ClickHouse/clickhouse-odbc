@@ -26,6 +26,24 @@ if (OS_LINUX OR OS_DARWIN)
     list (SORT _openssl_ut_no_features)
     list (JOIN _openssl_ut_no_features " " _openssl_ut_no_features)
 
+    # The features that OpenSSL's Configure disables by default: `"<name>" => "default"` in `our %disabled`.
+    file (READ "${PROJECT_SOURCE_DIR}/contrib/openssl/Configure" _openssl_ut_configure)
+    string (REGEX MATCH "our %disabled = \\(([^)]*)\\)" _openssl_ut_configure "${_openssl_ut_configure}")
+    string (REGEX MATCHALL "\"[a-z0-9_+-]+\"[ \t]*=>[ \t]*\"default\"" _openssl_ut_lines "${CMAKE_MATCH_1}")
+    set (_openssl_ut_disabled_by_default)
+    foreach (_openssl_ut_item IN LISTS _openssl_ut_lines)
+        string (REGEX REPLACE "^\"([^\"]+)\".*$" "\\1" _openssl_ut_item "${_openssl_ut_item}")
+        list (APPEND _openssl_ut_disabled_by_default ${_openssl_ut_item})
+    endforeach ()
+    list (JOIN _openssl_ut_disabled_by_default " " _openssl_ut_disabled_by_default)
+
+    # Run CMake again when these files change, so that the definitions below do not get stale.
+    set_property (DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+        "${PROJECT_SOURCE_DIR}/contrib/openssl/VERSION.dat"
+        "${PROJECT_SOURCE_DIR}/contrib/openssl/Configure"
+        "${PROJECT_SOURCE_DIR}/contrib/openssl-cmake/common/include/openssl/configuration.h"
+    )
+
     if (OPENSSL_NO_ASM)
         set (_openssl_ut_no_asm 1)
     else ()
@@ -40,6 +58,7 @@ if (OS_LINUX OR OS_DARWIN)
         "CH_ODBC_TEST_OPENSSL_BUILD_METADATA=\"${_openssl_ut_BUILD_METADATA}\""
         "CH_ODBC_TEST_OPENSSL_RELEASE_DATE=\"${_openssl_ut_RELEASE_DATE}\""
         "CH_ODBC_TEST_OPENSSL_NO_FEATURES=\"${_openssl_ut_no_features}\""
+        "CH_ODBC_TEST_OPENSSL_DISABLED_BY_DEFAULT=\"${_openssl_ut_disabled_by_default}\""
         # -DOPENSSL_NO_ASM=ON: the portable C code was requested.
         "CH_ODBC_TEST_OPENSSL_NO_ASM_REQUESTED=${_openssl_ut_no_asm}"
     )
