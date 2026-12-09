@@ -372,11 +372,13 @@ namespace {
 
 // Builds a non-200 response carrying a ClickHouse exception code header and a plain-text body,
 // the way the server reports errors detected before any result data is sent.
-std::vector<char> makeErrorResponse(std::string_view status_line, std::string_view exception_code, std::string_view body)
+std::vector<char> makeErrorResponse(std::string_view status_line, std::string_view exception_code, std::string_view body,
+    std::string_view extra_headers = {})
 {
     std::string res = std::string(status_line) + "\r\n"
         "Connection: Keep-Alive\r\n"
         "Content-Type: text/plain; charset=UTF-8\r\n"
+        + std::string(extra_headers) +
         "X-ClickHouse-Exception-Code: " + std::string(exception_code) + "\r\n"
         "Content-Length: " + std::to_string(body.size()) + "\r\n"
         "\r\n" + std::string(body);
@@ -877,6 +879,7 @@ std::vector<char> makeTokenResponse(const std::string & access_token, const std:
         R"({"access_token":")" + access_token + R"(","token_type":"Bearer")" + extra_members + "}");
 }
 
+// The server rejects the JWT before it starts a query, so the response has no X-ClickHouse-Query-Id header.
 std::vector<char> makeExpiredJwtResponse()
 {
     return makeErrorResponse(
@@ -1017,6 +1020,42 @@ TEST_F(NetworkingOAuthTest, OtherServerErrorsAreNotRetried)
     const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
     EXPECT_TRUE(diag.starts_with("1:[HY000][1]HTTP status code: 400")) << diag;
     EXPECT_EQ(server.requests().size(), 1);
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer " + jwt)) << server.requests().back().headers;
+    EXPECT_EQ(token_exchange.requests().size(), 1);
+}
+
+/**
+ * A query can fail with an authentication error after it has written data: here, an INSERT whose
+ * materialized view writes to a remote server with a wrong password. The server accepted the JWT
+ * and started the query, so the response has the X-ClickHouse-Query-Id header. The driver does
+ * not send the INSERT again, because that would write the rows twice, and it keeps the JWT.
+ * The response is the one that ClickHouse 26.11 sends in this case, after it wrote the rows to the
+ * source table.
+ */
+TEST_F(NetworkingOAuthTest, AuthenticationFailureAfterTheQueryStartedIsNotRetried)
+{
+    const std::string jwt = "jwt-1";
+    token_exchange.pushResponse(makeTokenExchangeResponse(jwt));
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-2"));
+    server.pushResponse(makeErrorResponse(
+        "HTTP/1.1 403 Forbidden", "516",
+        "Code: 516. DB::Exception: Received from 127.0.0.1:9000. DB::Exception: default: "
+        "Authentication failed: password is incorrect, or there is no user with such name. (AUTHENTICATION_FAILED)\n",
+        "X-ClickHouse-Query-Id: 0c790928-f03b-45cd-a3aa-17a7feb0011c\r\n"));
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    auto query = fromUTF8<PTChar>("INSERT INTO src VALUES (1), (2), (3)");
+    const auto diag = diagnosticsOf([&] {
+        ODBC_CALL_ON_STMT_THROW(stmt, SQLExecDirect(stmt, ptcharCast(query.data()), SQL_NTS));
+    });
+    EXPECT_TRUE(diag.starts_with(
+        "1:[28000][1]Error while processing query 0c790928-f03b-45cd-a3aa-17a7feb0011c: HTTP status code: 403")) << diag;
+    EXPECT_NE(diag.find("Received from 127.0.0.1:9000"), std::string::npos) << diag;
+    ASSERT_EQ(server.requests().size(), 1);
+    EXPECT_NE(server.requests()[0].body.find("INSERT INTO src VALUES (1), (2), (3)"), std::string::npos) << server.requests()[0].body;
+    EXPECT_EQ(token_exchange.requests().size(), 1);
 
     ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
     EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer " + jwt)) << server.requests().back().headers;

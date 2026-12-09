@@ -246,12 +246,17 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
     send_request();
 
     // With OAuth, the driver does not decode the ClickHouse JWT, so it does not know when the JWT
-    // expires: it uses the JWT until the server rejects it. The server authenticates a request
-    // before it starts the query, so the driver can get a new JWT and send the request again, once,
-    // without running the query twice.
+    // expires: it uses the JWT until the server rejects it. Then the driver gets a new JWT and sends
+    // the request again, once, but only if the server rejected the request before it started the
+    // query. The server adds the X-ClickHouse-Query-Id header only after it has authenticated the
+    // request, so a rejected JWT gives an authentication error without this header. A query can
+    // also fail with an authentication error after it has written data, e.g. when a materialized
+    // view writes to a remote server with a wrong password. That response has the header, and
+    // the driver does not send the request again, because the query could run twice.
     if (
         connection.oauth &&
         response->getStatus() != 200 &&
+        !response->hasHeader("X-ClickHouse-Query-Id") &&
         ClickHouseException::isAuthenticationFailure(response->getHeader(exception_code_header_name))
     ) {
         LOG("The server rejected the ClickHouse JWT, sending the request again with a new one. Received error: " << response->readAll(1 << 20));
