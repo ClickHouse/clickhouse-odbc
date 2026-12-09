@@ -186,8 +186,9 @@ protected:
     // The result format of the DSN (README, "URL query string"): the parameter default_format of
     // the query string of its Url, or ODBCDriver2. As the driver does (Poco::URI::getQueryParameters
     // in driver/connection.cpp), the name and the value are URL-decoded with '+' as a space, and the
-    // name is compared without case. With more than one such parameter, the server selects the
-    // format: the result is empty (unknown).
+    // name is compared without case. With more than one such parameter, or with an empty value, the
+    // server selects the format (the driver sends the parameters as they are): the result is empty
+    // (unknown).
     static std::string resultFormat() {
         const auto & dsn = TestEnvironment::getInstance().getDSN();
         char url[4096] = {};
@@ -215,8 +216,6 @@ protected:
             }
             start = end + 1;
         }
-        // With an empty value, the driver sends the empty parameter, and the server selects the
-        // format: unknown too.
         if (count > 1)
             return std::string();
         return format;
@@ -572,7 +571,7 @@ TEST_F(NanodbcTest, ReadsDateTimeValues) {
         EXPECT_EQ(timestamp.fract, 0);
 
         // nanodbc converts the timestamp that it read to a date itself (it does not ask the driver
-        // for SQL_C_TYPE_DATE).
+        // for SQL_C_DATE).
         const auto date = result.get<nanodbc::date>(0);
         EXPECT_EQ(date.year, expected.year);
         EXPECT_EQ(date.month, expected.month);
