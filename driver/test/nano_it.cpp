@@ -215,10 +215,11 @@ protected:
             }
             start = end + 1;
         }
+        // With an empty value, the driver sends the empty parameter, and the server selects the
+        // format: unknown too.
         if (count > 1)
             return std::string();
-        // An empty value is the default format too (driver/connection.cpp).
-        return format.empty() ? "ODBCDriver2" : format;
+        return format;
     }
 
     nanodbc::connection connection;
@@ -530,6 +531,8 @@ TEST_F(NanodbcTest, ReadsDateValues) {
     // Only with ODBCDriver2. RowBinaryWithNamesAndTypes does not read Date32 yet (#515), and in a
     // local time zone west of UTC, it reads a Date as the day before.
     const auto format = resultFormat();
+    if (format == "RowBinaryWithNamesAndTypes")
+        GTEST_SKIP() << "RowBinaryWithNamesAndTypes does not read Date32 (#515), and reads a Date as the day before west of UTC";
     if (format != "ODBCDriver2")
         GTEST_SKIP() << "The result format is " << (format.empty() ? "unknown" : format);
 
@@ -568,7 +571,8 @@ TEST_F(NanodbcTest, ReadsDateTimeValues) {
         EXPECT_EQ(timestamp.sec, expected.second);
         EXPECT_EQ(timestamp.fract, 0);
 
-        // nanodbc converts the timestamp that it read to a date.
+        // nanodbc converts the timestamp that it read to a date itself (it does not ask the driver
+        // for SQL_C_TYPE_DATE).
         const auto date = result.get<nanodbc::date>(0);
         EXPECT_EQ(date.year, expected.year);
         EXPECT_EQ(date.month, expected.month);
