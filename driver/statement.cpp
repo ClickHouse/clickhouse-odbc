@@ -1,5 +1,6 @@
 #include "driver/platform/platform.h"
 #include "driver/utils/utils.h"
+#include "driver/utils/read_only_query.h"
 #include "driver/escaping/lexer.h"
 #include "driver/escaping/escape_sequences.h"
 #include "driver/statement.h"
@@ -246,24 +247,33 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
     send_request();
 
     // With OAuth, the driver does not decode the ClickHouse JWT, so it does not know when the JWT
-    // expires: it uses the JWT until the server rejects it. Then the driver gets a new JWT and sends
-    // the request again, once, but only if the server rejected the request before it started the
-    // query. The server adds the X-ClickHouse-Query-Id header only after it has authenticated the
-    // request, so a rejected JWT gives an authentication error without this header. A query can
-    // also fail with an authentication error after it has written data, e.g. when a materialized
-    // view writes to a remote server with a wrong password. That response has the header, and
-    // the driver does not send the request again, because the query could run twice.
+    // expires: it uses the JWT until the server rejects it. The server adds the X-ClickHouse-Query-Id
+    // header only after it has authenticated the request, so a rejected JWT gives an authentication
+    // error without this header. Like clickhouse-connect (its pull request #1240), the driver then:
+    // - gets a new JWT and sends a read (see isReadOnlyQuery) again, once;
+    // - does not send any other request again, and reports the error. The next request gets a new
+    //   JWT. A proxy can remove the header from an error that came after the query started, so the
+    //   driver cannot be sure that a query that writes data did not run.
+    // An authentication error with the header (also with an empty value) came after the server
+    // started the query, e.g. when a materialized view writes to a remote server with a wrong
+    // password. The driver reports the error, keeps the JWT, and does not send the request again,
+    // because the query could run twice.
     if (
         connection.oauth &&
         response->getStatus() != 200 &&
         !response->hasHeader("X-ClickHouse-Query-Id") &&
         ClickHouseException::isAuthenticationFailure(response->getHeader(exception_code_header_name))
     ) {
-        LOG("The server rejected the ClickHouse JWT, sending the request again with a new one. Received error: " << response->readAll(1 << 20));
         connection.oauth->invalidateJWT();
-        request.url = request_url;
-        request.headers.front() = connection.buildAuthorizationHeader();
-        send_request();
+        if (isReadOnlyQuery(prepared_query)) {
+            LOG("The server rejected the ClickHouse JWT, sending the read again with a new one. Received error: " << response->readAll(1 << 20));
+            request.url = request_url;
+            request.headers.front() = connection.buildAuthorizationHeader();
+            send_request();
+        }
+        else {
+            LOG("The server rejected the ClickHouse JWT. The request is not a read, so the driver does not send it again. The next request gets a new JWT.");
+        }
     }
 
     query_id = response->getHeader("X-ClickHouse-Query-Id");

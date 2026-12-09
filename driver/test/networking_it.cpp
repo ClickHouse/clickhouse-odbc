@@ -967,7 +967,7 @@ TEST_F(NetworkingOAuthTest, TokensAreNotDecoded)
 
 /**
  * The server rejects the JWT (e.g. because it has expired): the driver gets a new JWT and sends
- * the same request again.
+ * the same read again.
  */
 TEST_F(NetworkingOAuthTest, JwtIsRenewedWhenTheServerRejectsIt)
 {
@@ -1060,6 +1060,79 @@ TEST_F(NetworkingOAuthTest, AuthenticationFailureAfterTheQueryStartedIsNotRetrie
     ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
     EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer " + jwt)) << server.requests().back().headers;
     EXPECT_EQ(token_exchange.requests().size(), 1);
+}
+
+/**
+ * An empty X-ClickHouse-Query-Id header also shows that the server started the query.
+ */
+TEST_F(NetworkingOAuthTest, AuthenticationFailureWithAnEmptyQueryIdIsNotRetried)
+{
+    const std::string jwt = "jwt-1";
+    token_exchange.pushResponse(makeTokenExchangeResponse(jwt));
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-2"));
+    server.pushResponse(makeErrorResponse(
+        "HTTP/1.1 403 Forbidden", "516",
+        "Code: 516. DB::Exception: Authentication failed. (AUTHENTICATION_FAILED)\n",
+        "X-ClickHouse-Query-Id: \r\n"));
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+    EXPECT_TRUE(diag.starts_with("1:[28000][1]HTTP status code: 403")) << diag;
+    EXPECT_EQ(server.requests().size(), 1);
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer " + jwt)) << server.requests().back().headers;
+    EXPECT_EQ(token_exchange.requests().size(), 1);
+}
+
+/**
+ * The server rejects the JWT of a request that can write data. A proxy can remove the
+ * X-ClickHouse-Query-Id header from an error that came after the query started, so the driver
+ * does not send the INSERT again: that could write the rows twice. It reports the error, and the
+ * next request gets a new JWT. This is what clickhouse-connect does (its pull request #1240).
+ */
+TEST_F(NetworkingOAuthTest, WriteIsNotSentAgainAfterARejectedJwt)
+{
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-2"));
+    server.pushResponse(makeExpiredJwtResponse());
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    auto query = fromUTF8<PTChar>("INSERT INTO src VALUES (1), (2), (3)");
+    const auto diag = diagnosticsOf([&] {
+        ODBC_CALL_ON_STMT_THROW(stmt, SQLExecDirect(stmt, ptcharCast(query.data()), SQL_NTS));
+    });
+    EXPECT_TRUE(diag.starts_with("1:[28000][1]HTTP status code: 403")) << diag;
+    EXPECT_NE(diag.find("Code: 516"), std::string::npos) << diag;
+    ASSERT_EQ(server.requests().size(), 1);
+    EXPECT_TRUE(hasHeader(server.requests()[0], "Authorization: Bearer jwt-1")) << server.requests()[0].headers;
+    EXPECT_EQ(token_exchange.requests().size(), 1);
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    ASSERT_EQ(server.requests().size(), 2);
+    EXPECT_TRUE(hasHeader(server.requests()[1], "Authorization: Bearer jwt-2")) << server.requests()[1].headers;
+    EXPECT_EQ(token_exchange.requests().size(), 2);
+}
+
+/**
+ * The catalog functions send a SELECT, so the driver sends them again after a rejected JWT.
+ */
+TEST_F(NetworkingOAuthTest, CatalogFunctionIsSentAgainAfterARejectedJwt)
+{
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-2"));
+    server.pushResponse(makeExpiredJwtResponse());
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    ODBC_CALL_ON_STMT_THROW(stmt, SQLTables(stmt, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0));
+
+    const auto requests = server.requests();
+    ASSERT_EQ(requests.size(), 2);
+    EXPECT_TRUE(requests[0].body.starts_with("SELECT")) << requests[0].body;
+    EXPECT_EQ(requests[1].body, requests[0].body);
+    EXPECT_TRUE(hasHeader(requests[0], "Authorization: Bearer jwt-1")) << requests[0].headers;
+    EXPECT_TRUE(hasHeader(requests[1], "Authorization: Bearer jwt-2")) << requests[1].headers;
+    EXPECT_EQ(token_exchange.requests().size(), 2);
 }
 
 /**
