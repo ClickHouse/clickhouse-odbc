@@ -27,19 +27,23 @@ if (OS_LINUX OR OS_DARWIN)
     list (JOIN _openssl_ut_no_features " " _openssl_ut_no_features)
 
     # The OPENSSL_NO_* macros that OpenSSL's Configure makes by default: for the features of `our %disabled`
-    # (`"<name>" => "default"`) and the features that those disable in turn (`@disable_cascades`), except the
-    # names that Configure makes no macro for (the list next to `openssl_feature_defines`). Empty if a part of
-    # Configure is not found. Features that Configure disables by its target logic are not here.
+    # (`"<name>" => "default"`) and the features that those disable in turn (the entries of `@disable_cascades`
+    # with a quoted name and quoted names in the list), except the names that Configure makes no macro for (the
+    # list next to `openssl_feature_defines`). Empty if a part of Configure is not found. Not here: features that
+    # Configure disables by its target logic or by a conditional cascade (`sub { ... } => [...]`), and lists
+    # written as `qw()`, an array or `grep()`.
     file (READ "${PROJECT_SOURCE_DIR}/contrib/openssl/Configure" _openssl_ut_configure)
     function (_openssl_ut_configure_part start end out)
-        # From <start> to the first <end> after it, without the Perl comments.
+        # From <start> to the first <end> after it, without the Perl comments. Empty if one of them is not found.
         set (_part)
         string (FIND "${_openssl_ut_configure}" "${start}" _begin)
         if (_begin GREATER -1)
-            string (SUBSTRING "${_openssl_ut_configure}" ${_begin} -1 _part)
-            string (FIND "${_part}" "${end}" _end)
-            string (SUBSTRING "${_part}" 0 ${_end} _part)
-            string (REGEX REPLACE "#[^\n]*" "" _part "${_part}")
+            string (SUBSTRING "${_openssl_ut_configure}" ${_begin} -1 _rest)
+            string (REGEX REPLACE "#[^\n]*" "" _rest "${_rest}")
+            string (FIND "${_rest}" "${end}" _end)
+            if (_end GREATER -1)
+                string (SUBSTRING "${_rest}" 0 ${_end} _part)
+            endif ()
         endif ()
         set (${out} "${_part}" PARENT_SCOPE)
     endfunction ()
@@ -59,7 +63,7 @@ if (OS_LINUX OR OS_DARWIN)
         string (REGEX MATCHALL "\"[a-z0-9_+.-]+\"" _openssl_ut_names "${_openssl_ut_item}")
         string (REPLACE "\"" "" _openssl_ut_names "${_openssl_ut_names}")
         list (POP_FRONT _openssl_ut_names _openssl_ut_name)
-        set (_openssl_ut_cascade_${_openssl_ut_name} ${_openssl_ut_names})
+        list (APPEND _openssl_ut_cascade_${_openssl_ut_name} ${_openssl_ut_names})
         list (APPEND _openssl_ut_cascades ${_openssl_ut_name})
     endforeach ()
     set (_openssl_ut_changed TRUE)

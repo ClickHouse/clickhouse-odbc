@@ -255,7 +255,8 @@ TEST(BundledOpenSSL, DisablesWhatOpenSSLDisablesByDefault) {
     // disable in turn), with an OPENSSL_NO_* macro for each. configuration.h is generated once and kept, so after
     // an update of the submodule, a feature that the new release disables by default stays enabled here until
     // configuration.h is generated again (for example sslkeylog, new in 3.5: it writes the TLS secrets to the
-    // file that SSLKEYLOGFILE names). driver/test/CMakeLists.txt reads the macros from Configure.
+    // file that SSLKEYLOGFILE names). driver/test/CMakeLists.txt reads the macros from Configure, except those of
+    // its target logic and of its conditional cascades: the exact list of DisablesOnlyTheReviewedFeatures has them.
     const auto defaults = split(CH_ODBC_TEST_OPENSSL_NO_BY_DEFAULT);
     ASSERT_FALSE(defaults.empty()) << "a part of contrib/openssl/Configure was not found: review driver/test/CMakeLists.txt";
 
