@@ -75,15 +75,6 @@ std::vector<Case> join(std::initializer_list<std::vector<Case>> lists) {
     return result;
 }
 
-#if defined(WORKAROUND_USE_ICU)
-constexpr bool fails_on_ill_formed_input = false;
-#else
-constexpr bool fails_on_ill_formed_input = true;
-#endif
-
-constexpr auto ill_formed_skip_reason = "without ICU, the driver throws on ill-formed input or loses a part of it: "
-                                        "https://github.com/ClickHouse/clickhouse-odbc/issues/461";
-
 // UTF-8 -> UTF-16.
 
 constexpr std::pair<std::string_view, std::string_view> utf8_well_formed[] = {
@@ -306,15 +297,7 @@ std::vector<Case> longUTF16Cases() {
 
 } // namespace
 
-class UTFConversionTest
-    : public ::testing::TestWithParam<Case>
-{
-protected:
-    void SetUp() override {
-        if (fails_on_ill_formed_input && GetParam().ill_formed)
-            GTEST_SKIP() << ill_formed_skip_reason;
-    }
-};
+class UTFConversionTest : public ::testing::TestWithParam<Case> {};
 
 class DriverFromUTF8 : public UTFConversionTest {};
 
@@ -374,9 +357,6 @@ TEST(DriverFromUTF8WithOneContext, WellFormedValues) {
 }
 
 TEST(DriverFromUTF8WithOneContext, AllValues) {
-    if (fails_on_ill_formed_input)
-        GTEST_SKIP() << ill_formed_skip_reason;
-
     UnicodeConversionContext context;
     for (const auto & value : allUTF8Cases()) {
         SCOPED_TRACE(::testing::PrintToString(value));
@@ -386,9 +366,6 @@ TEST(DriverFromUTF8WithOneContext, AllValues) {
 
 // A sequence that two values split: each part is ill-formed on its own.
 TEST(DriverFromUTF8WithOneContext, SplitSequence) {
-    if (fails_on_ill_formed_input)
-        GTEST_SKIP() << ill_formed_skip_reason;
-
     constexpr std::pair<std::string_view, std::string_view> values[] = {
         { "61E282", "0061FFFD" },
         { "AC62", "FFFD0062" },

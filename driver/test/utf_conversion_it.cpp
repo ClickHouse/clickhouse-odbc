@@ -56,14 +56,6 @@ bool driverHasWFunctions(SQLHDBC hdbc) {
 
 constexpr auto wchar_skip_reason = "the driver manager converts SQL_C_WCHAR data for the ANSI driver on Windows";
 constexpr auto w_functions_skip_reason = "the ANSI driver has no W functions: the driver manager converts their text";
-constexpr auto ill_formed_skip_reason = "without ICU, the driver throws on ill-formed input or loses a part of it: "
-                                        "https://github.com/ClickHouse/clickhouse-odbc/issues/461";
-
-#if defined(WORKAROUND_USE_ICU)
-constexpr bool fails_on_ill_formed_input = false;
-#else
-constexpr bool fails_on_ill_formed_input = true;
-#endif
 
 // The bytes of a hex string as escape sequences of a ClickHouse string literal or quoted identifier, so that the
 // query itself is ASCII.
@@ -117,16 +109,7 @@ const std::vector<ServerText> server_texts = {
 
 } // namespace
 
-class ServerTextTest
-    : public ClientTestWithParamBase<ServerText>
-{
-protected:
-    void SetUp() override {
-        ClientTestWithParamBase<ServerText>::SetUp();
-        if (fails_on_ill_formed_input && GetParam().ill_formed)
-            GTEST_SKIP() << ill_formed_skip_reason;
-    }
-};
+class ServerTextTest : public ClientTestWithParamBase<ServerText> {};
 
 class UTF8AsWChar : public ServerTextTest {};
 
@@ -262,8 +245,6 @@ class UTF8AsWCharRows : public ClientTestBase {};
 TEST_F(UTF8AsWCharRows, SplitSequence) {
     if (driverManagerConvertsWChar(hdbc))
         GTEST_SKIP() << wchar_skip_reason;
-    if (fails_on_ill_formed_input)
-        GTEST_SKIP() << ill_formed_skip_reason;
 
     const std::vector<std::u16string> expected = {
         { 'a', FFFD },
@@ -295,12 +276,6 @@ class WCharAsUTF8
     : public ClientTestWithParamBase<ApplicationText>
 {
 protected:
-    void SetUp() override {
-        ClientTestWithParamBase<ApplicationText>::SetUp();
-        if (fails_on_ill_formed_input && GetParam().ill_formed)
-            GTEST_SKIP() << ill_formed_skip_reason;
-    }
-
     // Fetches the only row of `SELECT hex(...) AS col` and checks it.
     void checkHex() {
         ODBC_CALL_ON_STMT_THROW(hstmt, SQLFetch(hstmt));

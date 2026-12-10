@@ -149,6 +149,7 @@ function (declare_odbc_test_targets libname UNICODE)
         statement_parameter_binding_ut.cpp
         type_info_ut.cpp
         type_mapping_ut.cpp
+        utf_convert_ut.cpp
         api_errors_ut.cpp
         utf_conversion_ut.cpp
         utf_conversion_ut_random_cases.h
@@ -215,6 +216,7 @@ function (declare_odbc_test_targets libname UNICODE)
         ${PROJECT_SOURCE_DIR}/driver/utils/type_info.cpp
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_std.h
+        ${PROJECT_SOURCE_DIR}/driver/utils/utf_convert.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_icu.h
         misc_it.cpp
         datetime_it.cpp
@@ -295,6 +297,7 @@ function (declare_odbc_test_targets libname UNICODE)
 
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_std.h
+        ${PROJECT_SOURCE_DIR}/driver/utils/utf_convert.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_icu.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_context.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_context.cpp

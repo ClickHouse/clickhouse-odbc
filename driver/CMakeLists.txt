@@ -84,6 +84,7 @@ add_library (${libname}-impl STATIC
     utils/conversion_context.h
     utils/conversion.h
     utils/conversion_std.h
+    utils/utf_convert.h
     utils/conversion_icu.h
     utils/type_parser.h
     utils/type_info.h
