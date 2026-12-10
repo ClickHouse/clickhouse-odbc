@@ -73,8 +73,9 @@ protected:
     }
 
     // Connect to the test server, optionally with additional connection string
-    // attributes (e.g. "AccessToken=abc;"), and allocate a statement.
-    void connect(const std::string & extra_attributes = "") {
+    // attributes (e.g. "AccessToken=abc;") and a query string for the URL (e.g. "?a=b"), and
+    // allocate a statement.
+    void connect(const std::string & extra_attributes = "", const std::string & url_query = "") {
         SQLTCHAR final_connection_string[1024];
         SQLSMALLINT final_connection_string_len = 0;
 
@@ -88,7 +89,7 @@ protected:
             // hundreds of thousands of rows. Writing that log into the test output captured by
             // ctest can make the tests time out. It comes after `extra_attributes`, because the
             // first value of a key wins, so that "DriverLog=yes;" can still enable the log.
-            "URL=http://127.0.0.1:" + std::to_string(server.port()) + "/;Timeout=5;" + extra_attributes + "DriverLog=no;");
+            "URL=http://127.0.0.1:" + std::to_string(server.port()) + "/" + url_query + ";Timeout=5;" + extra_attributes + "DriverLog=no;");
         ODBC_CALL_ON_DBC_THROW(dbc, SQLDriverConnect(
             dbc,
             nullptr,
@@ -101,12 +102,12 @@ protected:
         ASSERT_TRUE(stmt);
     }
 
-    // Reconnect with additional connection string attributes.
-    void reconnect(const std::string & extra_attributes) {
+    // Reconnect with additional connection string attributes and a query string for the URL.
+    void reconnect(const std::string & extra_attributes, const std::string & url_query = "") {
         ODBC_CALL_ON_STMT_THROW(stmt, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
         stmt = nullptr;
         ODBC_CALL_ON_DBC_THROW(dbc, SQLDisconnect(dbc));
-        connect(extra_attributes);
+        connect(extra_attributes, url_query);
     }
 
     virtual void TearDown() override {
@@ -910,11 +911,11 @@ protected:
     }
 
     // Reconnects with OAuth and the given tokens (e.g. "OAuthAccessToken=a;").
-    void connectWithOAuth(const std::string & tokens) {
+    void connectWithOAuth(const std::string & tokens, const std::string & url_query = "") {
         reconnect(tokens
             + "OAuthTokenExchangeUrl=http://127.0.0.1:" + std::to_string(token_exchange.port()) + "/.api/auth/tokenExchange;"
             + "OAuthTokenUrl=http://127.0.0.1:" + std::to_string(identity_provider.port()) + "/oauth/token;"
-            + "OAuthClientId=test-client;");
+            + "OAuthClientId=test-client;", url_query);
     }
 
     ClickHouseResponseGenerator data{};
@@ -1112,6 +1113,36 @@ TEST_F(NetworkingOAuthTest, WriteIsNotSentAgainAfterARejectedJwt)
     ASSERT_EQ(server.requests().size(), 2);
     EXPECT_TRUE(hasHeader(server.requests()[1], "Authorization: Bearer jwt-2")) << server.requests()[1].headers;
     EXPECT_EQ(token_exchange.requests().size(), 2);
+}
+
+/**
+ * The server puts the `query` parameter of the URL, a line break and the request body together
+ * into one query: with `?query=INSERT INTO src`, the body `SELECT 1` inserts a row. Thus, if the
+ * URL has a `query` parameter (in any case), the driver does not send the request again after a
+ * rejected JWT, also if the body is a read.
+ */
+TEST_F(NetworkingOAuthTest, ReadIsNotSentAgainIfTheUrlHasAQueryParameter)
+{
+    for (const std::string url_query : {"?query=INSERT%20INTO%20src", "?database=default&QUERY=INSERT%20INTO%20src"}) {
+        SCOPED_TRACE(url_query);
+        token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
+        token_exchange.pushResponse(makeTokenExchangeResponse("jwt-2"));
+        server.pushResponse(makeExpiredJwtResponse());
+        const auto exchanges_before = token_exchange.requests().size();
+        connectWithOAuth("OAuthAccessToken=access-1;", url_query);
+        const auto requests_before = server.requests().size();
+
+        auto query = fromUTF8<PTChar>("SELECT 1");
+        const auto diag = diagnosticsOf([&] {
+            ODBC_CALL_ON_STMT_THROW(stmt, SQLExecDirect(stmt, ptcharCast(query.data()), SQL_NTS));
+        });
+        EXPECT_TRUE(diag.starts_with("1:[28000][1]HTTP status code: 403")) << diag;
+        const auto requests = server.requests();
+        ASSERT_EQ(requests.size(), requests_before + 1);
+        EXPECT_NE(requests.back().headers.find(url_query.substr(1)), std::string::npos) << requests.back().headers;
+        EXPECT_EQ(requests.back().body, "SELECT 1");
+        EXPECT_EQ(token_exchange.requests().size(), exchanges_before + 1);
+    }
 }
 
 /**
