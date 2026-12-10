@@ -1,5 +1,6 @@
 #include "driver/utils/utils.h"
 #include "driver/utils/type_info.h"
+#include "driver/utils/utf_convert.h"
 #include "driver/test/client_utils.h"
 
 #include <gtest/gtest.h>
@@ -115,23 +116,49 @@ DECLARE_TEST_GROUP(SQLWideChar);
 
 // A result set converts all its values with one conversion context. fillOutputString() gives the converted value
 // back to the string pool of the context, and the next conversion takes it again, so the context keeps one large
-// buffer for each character type, not one for each value.
+// buffer for each character type, not one for each value. A value converted into a buffer that held a longer value
+// is still exact.
+template <typename CharType>
+std::basic_string<CharType> expectedOutput(const std::string & value) {
+    if constexpr (sizeof(CharType) == 1)
+        return value;
+    else
+        return utf::utf8ToUTF16(value);
+}
+
 template <typename CharType>
 void checkOneConversionBuffer() {
     DefaultConversionContext context;
-    const std::string value(1024 * 1024, 'a');
-    std::vector<CharType> result(value.size() + 1);
-    std::int64_t returned_data_size = 0;
+    const std::string large(1024 * 1024, 'a');
+    const std::vector<std::string> values = {
+        large,
+        "short",
+        "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82", // Cyrillic
+        "",
+        "\xF0\x9F\x98\x80x", // a surrogate pair in UTF-16
+        large,
+        "ab",
+    };
+    std::vector<CharType> result(large.size() + 1);
 
-    for (int i = 0; i < 10; ++i) {
-        const auto rc = fillOutputString<CharType>(value, result.data(), result.size(), &returned_data_size, false, context);
-        ASSERT_EQ(rc, SQL_SUCCESS);
-        ASSERT_EQ(returned_data_size, static_cast<std::int64_t>(value.size()));
+    for (int round = 0; round < 3; ++round) {
+        for (const auto & value : values) {
+            SCOPED_TRACE("round " + std::to_string(round) + ", " + std::to_string(value.size()) + " bytes");
+            const auto expected = expectedOutput<CharType>(value);
+            std::fill(result.begin(), result.end(), static_cast<CharType>('x'));
+            std::int64_t returned_data_size = 0;
+
+            const auto rc = fillOutputString<CharType>(value, result.data(), result.size(), &returned_data_size, false, context);
+            ASSERT_EQ(rc, SQL_SUCCESS);
+            ASSERT_EQ(returned_data_size, static_cast<std::int64_t>(expected.size()));
+            EXPECT_TRUE(std::basic_string<CharType>(result.data(), expected.size()) == expected);
+            EXPECT_EQ(result[expected.size()], CharType{});
+        }
     }
 
     std::size_t large_buffers = 0;
     for (int i = 0; i < 10; ++i)
-        large_buffers += (context.string_pool.allocateString<CharType>().capacity() >= value.size());
+        large_buffers += (context.string_pool.allocateString<CharType>().capacity() >= large.size());
     EXPECT_EQ(large_buffers, 1u);
 }
 
