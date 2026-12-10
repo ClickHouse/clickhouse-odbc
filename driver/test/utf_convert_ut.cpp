@@ -56,8 +56,7 @@ TEST_P(DecodeUTF8, ToUTF16) {
     EXPECT_EQ(utf::utf8ToUTF16(fromHex(hex)), encodeUTF16(expected));
 }
 
-// The driver's own conversion (conversion_icu.h with ICU, conversion_std.h without ICU) gives the same result for
-// these values.
+// The driver's own conversion (conversion_std.h) gives the same result for these values.
 TEST_P(DecodeUTF8, DriverFromUTF8) {
     const auto & [hex, expected] = GetParam();
     EXPECT_EQ(fromUTF8<char16_t>(fromHex(hex)), encodeUTF16(expected));
@@ -167,14 +166,13 @@ TEST_P(EncodeUTF16, ToUTF8FromUnsignedShort) {
     EXPECT_EQ(utf::utf16ToUTF8(sql_wchars.data(), sql_wchars.size()), fromHex(hex));
 }
 
-// The driver's own conversion (conversion_icu.h with ICU, conversion_std.h without ICU) gives the same result for
-// these values.
+// The driver's own conversion (conversion_std.h) gives the same result for these values.
 TEST_P(EncodeUTF16, DriverToUTF8) {
     const auto & [units, hex] = GetParam();
     EXPECT_EQ(toUTF8(units.data(), static_cast<SQLLEN>(units.size())), fromHex(hex));
 }
 
-#if !defined(WORKAROUND_USE_ICU) && WCHAR_MAX <= 0xFFFF
+#if WCHAR_MAX <= 0xFFFF
 // Windows: wchar_t holds UTF-16 code units.
 TEST_P(EncodeUTF16, DriverToUTF8FromWChar) {
     const auto & [units, hex] = GetParam();
@@ -228,7 +226,7 @@ TEST_P(EncodeUTF32, ToUTF8) {
     EXPECT_EQ(utf::utf32ToUTF8(code_points.data(), code_points.size()), fromHex(hex));
 }
 
-#if !defined(WORKAROUND_USE_ICU) && WCHAR_MAX > 0xFFFF
+#if WCHAR_MAX > 0xFFFF
 // Linux and macOS: wchar_t holds UTF-32 code units.
 TEST_P(EncodeUTF32, DriverToUTF8FromWChar) {
     const auto & [code_points, hex] = GetParam();
@@ -293,13 +291,11 @@ TEST(UTFConvert, EncodeAcrossBlockBoundary) {
     }
 }
 
-#if !defined(WORKAROUND_USE_ICU)
 TEST(UTFConvert, WideCharToUTF8) {
     const std::wstring src = L"a\u00E9\u6F22\U0001F600";
     EXPECT_EQ(toUTF8(src.c_str()), fromHex("61C3A9E6BCA2F09F9880"));
     EXPECT_EQ(toUTF8(src.c_str(), 2), fromHex("61C3A9"));
 }
-#endif
 
 // Every Unicode scalar value survives UTF-32 -> UTF-8 -> UTF-32 and UTF-8 -> UTF-16 -> UTF-8.
 TEST(UTFConvert, RoundTripAllScalarValues) {

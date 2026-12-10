@@ -19,15 +19,8 @@ protected:
         // Just some non-trivial pattern of bits (that will convert to themselves when doing 'fromUTF8<CharType>(data_str)'.
         const std::string data_str(data_size, static_cast<char>(0b01011010));
 
-#if defined(WORKAROUND_USE_ICU)
-        UnicodeConversionContext context;
-        auto & converter = (sizeof(CharType) == 1 ? context.application_narrow_char_converter : context.application_wide_char_converter);
-        const auto data_wstr = fromUTF8<CharType>(data_str, context);
-        ASSERT_EQ(stringLength(data_wstr, converter, context), data_str.size());
-#else
         const auto data_wstr = fromUTF8<CharType>(data_str);
         ASSERT_EQ(data_wstr.size(), data_str.size());
-#endif
 
         const auto converted_data_size = data_wstr.size();
 

@@ -68,7 +68,6 @@ option (CH_ODBC_ENABLE_INSTALL "Enable install targets (required for packaging)"
 cmake_dependent_option (CH_ODBC_ENABLE_TESTING "Enable test targets" ON "BUILD_TESTING" OFF)
 cmake_dependent_option (CH_ODBC_TEST_TLS "Enable the TLS integration tests (they need the TLS test server of test/docker-compose.tls.yml)" OFF "CH_ODBC_ENABLE_TESTING" OFF)
 option (CH_ODBC_ENABLE_CODE_COVERAGE "Enable Code Coverage" OFF)
-cmake_dependent_option (CH_ODBC_USE_ICU "Use ICU library, instead of C++ STD, for Unicode conversions" ON "NOT MSVC" OFF)
 
 set (CH_ODBC_DEFAULT_DSN_ANSI "ClickHouse DSN (ANSI)" CACHE STRING "Default ANSI DSN name")
 set (CH_ODBC_DEFAULT_DSN_UNICODE "ClickHouse DSN (Unicode)" CACHE STRING "Default Unicode DSN name")
@@ -166,10 +165,6 @@ if (NOT SANITIZE)
 endif ()
 
 add_subdirectory (contrib EXCLUDE_FROM_ALL)
-
-if (NOT CH_ODBC_USE_ICU)
-    message (WARNING "Not using ICU")
-endif ()
 
 add_subdirectory(contrib/poco)
 

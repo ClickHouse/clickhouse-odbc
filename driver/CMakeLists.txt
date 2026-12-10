@@ -2,7 +2,6 @@ function (declare_odbc_lib_targets libname UNICODE)
 
 # See the usage of each workaround in the code, for comments.
 unset (WORKAROUND_ALLOW_UNSAFE_DISPATCH)
-unset (WORKAROUND_USE_ICU)
 unset (WORKAROUND_ENABLE_TRIM_TRAILING_NULL)
 unset (WORKAROUND_ENABLE_DEFINE_SQLBindParam)
 unset (WORKAROUND_ENABLE_NO_UNICODE_CHARS_IN_COLUMN_NAMES_IN_TESTS)
@@ -27,10 +26,6 @@ if (CH_ODBC_ALLOW_UNSAFE_DISPATCH)
     set (WORKAROUND_ALLOW_UNSAFE_DISPATCH 1)
 endif()
 
-if (CH_ODBC_USE_ICU)
-    set (WORKAROUND_USE_ICU 1)
-endif ()
-
 message (STATUS "${libname}: ${DRIVER_PREFIX}")
 
 configure_file (
@@ -39,7 +34,6 @@ configure_file (
 )
 
 unset (WORKAROUND_ALLOW_UNSAFE_DISPATCH)
-unset (WORKAROUND_USE_ICU)
 unset (WORKAROUND_ENABLE_TRIM_TRAILING_NULL)
 unset (WORKAROUND_ENABLE_DEFINE_SQLBindParam)
 unset (WORKAROUND_ENABLE_NO_UNICODE_CHARS_IN_COLUMN_NAMES_IN_TESTS)
@@ -48,8 +42,6 @@ unset (WORKAROUND_ENABLE_NO_UNICODE_CHARS_IN_COLUMN_NAMES_IN_TESTS)
 add_library (${libname}-impl STATIC
     utils/type_parser.cpp
     utils/type_info.cpp
-    utils/unicode_converter.cpp
-    utils/conversion_context.cpp
 
     config/config.cpp
 
@@ -80,12 +72,9 @@ add_library (${libname}-impl STATIC
     utils/iostream_debug_helpers.h
     utils/object_pool.h
     utils/string_pool.h
-    utils/unicode_converter.h
-    utils/conversion_context.h
     utils/conversion.h
     utils/conversion_std.h
     utils/utf_convert.h
-    utils/conversion_icu.h
     utils/type_parser.h
     utils/type_info.h
 
@@ -176,12 +165,6 @@ elseif (OS_WINDOWS)
     )
 endif()
 
-
-if (CH_ODBC_USE_ICU)
-    target_link_libraries (${libname}-impl
-        PUBLIC ch_contrib::icu
-    )
-endif ()
 
 add_library (${libname} SHARED
     api/odbc.cpp

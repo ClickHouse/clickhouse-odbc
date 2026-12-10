@@ -11,15 +11,13 @@
 #include <utility>
 #include <vector>
 
-// The driver's own conversion between UTF-8 (the text of the server) and UTF-16 (SQLWCHAR): conversion_icu.h with
-// ICU, conversion_std.h without ICU. Each maximal subpart of an ill-formed UTF-8 sequence, and each unpaired UTF-16
-// surrogate, becomes U+FFFD (The Unicode Standard, section 3.9). The expected values come from Python's
-// bytes.decode('utf-8', 'replace') and bytes.decode('utf-16-le', 'replace'). ICU 75.1 (contrib/icu) gives the same
-// values: the ICU build runs this test.
+// The driver's own conversion between UTF-8 (the text of the server) and UTF-16 (SQLWCHAR), in conversion_std.h.
+// Each maximal subpart of an ill-formed UTF-8 sequence, and each unpaired UTF-16 surrogate, becomes U+FFFD (The
+// Unicode Standard, section 3.9). The expected values come from Python's bytes.decode('utf-8', 'replace') and
+// bytes.decode('utf-16-le', 'replace').
 //
-// No input starts with a byte order mark (UTF-8 EF BB BF, UTF-16 U+FEFF): with ICU the driver removes a leading byte
-// order mark in both directions, and without ICU it keeps it
-// (https://github.com/ClickHouse/clickhouse-odbc/issues/656). A byte order mark after the start stays in both builds.
+// U+FEFF (UTF-8 EF BB BF) is a character of the value, also at the start: the conversion does not remove it as a byte
+// order mark (https://github.com/ClickHouse/clickhouse-odbc/issues/656).
 
 namespace {
 
@@ -257,6 +255,20 @@ constexpr std::pair<std::string_view, std::string_view> utf16_ill_formed[] = {
     { "D7FFDC00", "ED9FBFEFBFBD" },
 };
 
+// Values that start with U+FEFF.
+
+constexpr std::pair<std::string_view, std::string_view> utf8_leading_feff[] = {
+    { "EFBBBF", "FEFF" },
+    { "EFBBBF61", "FEFF0061" },
+    { "EFBBBFEFBBBF61", "FEFFFEFF0061" },
+};
+
+constexpr std::pair<std::string_view, std::string_view> utf16_leading_feff[] = {
+    { "FEFF", "EFBBBF" },
+    { "FEFF0061", "EFBBBF61" },
+    { "FEFFFEFF0061", "EFBBBFEFBBBF61" },
+};
+
 // Values longer than 1 KiB (of input or of output): a multi-byte form, a surrogate pair or an unpaired surrogate at
 // each position around 1 KiB of output (a converter can write its output in blocks of that size), at the end, and in
 // long values of one character.
@@ -310,6 +322,7 @@ INSTANTIATE_TEST_SUITE_P(IllFormed, DriverFromUTF8, ::testing::ValuesIn(cases(ut
 INSTANTIATE_TEST_SUITE_P(RandomWellFormed, DriverFromUTF8, ::testing::ValuesIn(cases(random_utf8_well_formed, false)));
 INSTANTIATE_TEST_SUITE_P(RandomIllFormed, DriverFromUTF8, ::testing::ValuesIn(cases(random_utf8_ill_formed, true)));
 INSTANTIATE_TEST_SUITE_P(Long, DriverFromUTF8, ::testing::ValuesIn(longUTF8Cases()));
+INSTANTIATE_TEST_SUITE_P(LeadingFEFF, DriverFromUTF8, ::testing::ValuesIn(cases(utf8_leading_feff, false)));
 
 class DriverToUTF8 : public UTFConversionTest {};
 
@@ -342,6 +355,23 @@ INSTANTIATE_TEST_SUITE_P(IllFormed, DriverToUTF8, ::testing::ValuesIn(cases(utf1
 INSTANTIATE_TEST_SUITE_P(RandomWellFormed, DriverToUTF8, ::testing::ValuesIn(cases(random_utf16_well_formed, false)));
 INSTANTIATE_TEST_SUITE_P(RandomIllFormed, DriverToUTF8, ::testing::ValuesIn(cases(random_utf16_ill_formed, true)));
 INSTANTIATE_TEST_SUITE_P(Long, DriverToUTF8, ::testing::ValuesIn(longUTF16Cases()));
+INSTANTIATE_TEST_SUITE_P(LeadingFEFF, DriverToUTF8, ::testing::ValuesIn(cases(utf16_leading_feff, false)));
+
+// SQL_C_CHAR: the driver gives the UTF-8 bytes to the application, and takes them from it, with no change.
+class DriverNarrowUTF8 : public UTFConversionTest {};
+
+TEST_P(DriverNarrowUTF8, FromUTF8) {
+    const auto bytes = fromHex(GetParam().input);
+    EXPECT_EQ(fromUTF8<char>(bytes), bytes);
+}
+
+TEST_P(DriverNarrowUTF8, ToUTF8) {
+    const auto bytes = fromHex(GetParam().input);
+    EXPECT_EQ(toUTF8(bytes.data(), static_cast<SQLLEN>(bytes.size())), bytes);
+    EXPECT_EQ(toUTF8(bytes.c_str(), SQL_NTS), bytes) << "SQL_NTS";
+}
+
+INSTANTIATE_TEST_SUITE_P(LeadingFEFF, DriverNarrowUTF8, ::testing::ValuesIn(cases(utf8_leading_feff, false)));
 
 // The driver converts all values of a result set with one conversion context. A value does not change the result of
 // the values after it.

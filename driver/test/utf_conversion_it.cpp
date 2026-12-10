@@ -107,6 +107,37 @@ const std::vector<ServerText> server_texts = {
     { "61F18080E180C262806380BF64", { 'a', FFFD, FFFD, FFFD, 'b', FFFD, 'c', FFFD, FFFD, 'd' }, true },
 };
 
+// Values that start with U+FEFF (UTF-8 EF BB BF): the driver keeps it, as every other character
+// (https://github.com/ClickHouse/clickhouse-odbc/issues/656). The last one has U+FEFF after the start.
+const std::vector<ServerText> leading_feff_texts = {
+    { "EFBBBF", { 0xFEFF }, false },
+    { "EFBBBF61", { 0xFEFF, 'a' }, false },
+    { "EFBBBFEFBBBF61", { 0xFEFF, 0xFEFF, 'a' }, false },
+    { "61EFBBBF62", { 'a', 0xFEFF, 'b' }, false },
+};
+
+std::string fromHex(const std::string & hex) {
+    std::string bytes;
+    for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
+        bytes.push_back(static_cast<char>(std::stoi(hex.substr(i, 2), nullptr, 16)));
+    return bytes;
+}
+
+// Fetches the only row of `SELECT hex(...) AS col` and checks it.
+void checkHexColumn(SQLHSTMT hstmt, const std::string & expected_hex) {
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLFetch(hstmt));
+
+    char col[128] = {};
+    SQLLEN col_ind = 0;
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetData(hstmt, 1, SQL_C_CHAR, col, sizeof(col), &col_ind));
+
+    ASSERT_GE(col_ind, 0);
+    ASSERT_LT(col_ind, static_cast<SQLLEN>(sizeof(col)));
+    EXPECT_EQ(std::string(col, col_ind), expected_hex);
+
+    ASSERT_EQ(SQLFetch(hstmt), SQL_NO_DATA);
+}
+
 } // namespace
 
 class ServerTextTest : public ClientTestWithParamBase<ServerText> {};
@@ -133,7 +164,106 @@ TEST_P(UTF8AsWChar, GetData) {
     ASSERT_EQ(SQLFetch(hstmt), SQL_NO_DATA);
 }
 
+TEST_P(UTF8AsWChar, BindCol) {
+    if (driverManagerConvertsWChar(hdbc))
+        GTEST_SKIP() << wchar_skip_reason;
+
+    auto query = fromUTF8<PTChar>("SELECT unhex('" + GetParam().hex + "') AS col");
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLExecDirect(hstmt, ptcharCast(query.data()), SQL_NTS));
+
+    SQLWCHAR col[64] = {};
+    SQLLEN col_ind = 0;
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLBindCol(hstmt, 1, SQL_C_WCHAR, col, sizeof(col), &col_ind));
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLFetch(hstmt));
+
+    ASSERT_GE(col_ind, 0);
+    ASSERT_LT(col_ind, static_cast<SQLLEN>(sizeof(col)));
+    const std::u16string actual(col, col + col_ind / sizeof(SQLWCHAR));
+    EXPECT_EQ(actual, GetParam().expected);
+
+    ASSERT_EQ(SQLFetch(hstmt), SQL_NO_DATA);
+}
+
 INSTANTIATE_TEST_SUITE_P(UTFConversion, UTF8AsWChar, ::testing::ValuesIn(server_texts));
+INSTANTIATE_TEST_SUITE_P(LeadingFEFF, UTF8AsWChar, ::testing::ValuesIn(leading_feff_texts));
+
+// SQL_C_CHAR: the application gets the bytes that the server sends.
+class UTF8AsChar : public ServerTextTest {
+protected:
+    void execute() {
+        auto query = fromUTF8<PTChar>("SELECT unhex('" + GetParam().hex + "') AS col");
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLExecDirect(hstmt, ptcharCast(query.data()), SQL_NTS));
+    }
+
+    void check(const char * col, SQLLEN col_ind, std::size_t col_size) {
+        ASSERT_GE(col_ind, 0);
+        ASSERT_LT(col_ind, static_cast<SQLLEN>(col_size));
+        EXPECT_EQ(std::string(col, col_ind), fromHex(GetParam().hex));
+
+        ASSERT_EQ(SQLFetch(hstmt), SQL_NO_DATA);
+    }
+};
+
+TEST_P(UTF8AsChar, GetData) {
+    execute();
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLFetch(hstmt));
+
+    char col[64] = {};
+    SQLLEN col_ind = 0;
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetData(hstmt, 1, SQL_C_CHAR, col, sizeof(col), &col_ind));
+    check(col, col_ind, sizeof(col));
+}
+
+TEST_P(UTF8AsChar, BindCol) {
+    execute();
+
+    char col[64] = {};
+    SQLLEN col_ind = 0;
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLBindCol(hstmt, 1, SQL_C_CHAR, col, sizeof(col), &col_ind));
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLFetch(hstmt));
+    check(col, col_ind, sizeof(col));
+}
+
+INSTANTIATE_TEST_SUITE_P(LeadingFEFF, UTF8AsChar, ::testing::ValuesIn(leading_feff_texts));
+
+// SQL_C_CHAR and SQL_C_BINARY parameters: the server gets the bytes of the application.
+class BytesAsParameter : public ServerTextTest {
+protected:
+    void bindParameter(SQLSMALLINT c_type, SQLSMALLINT sql_type) {
+        auto query = fromUTF8<PTChar>("SELECT hex(?) AS col");
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLPrepare(hstmt, ptcharCast(query.data()), SQL_NTS));
+
+        auto param_value = fromHex(GetParam().hex);
+        SQLLEN param_ind = static_cast<SQLLEN>(param_value.size());
+        ODBC_CALL_ON_STMT_THROW(hstmt,
+            SQLBindParameter(
+                hstmt,
+                1,
+                SQL_PARAM_INPUT,
+                c_type,
+                sql_type,
+                param_value.size(),
+                0,
+                param_value.data(),
+                param_ind,
+                &param_ind
+            )
+        );
+
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLExecute(hstmt));
+        checkHexColumn(hstmt, GetParam().hex);
+    }
+};
+
+TEST_P(BytesAsParameter, Char) {
+    bindParameter(SQL_C_CHAR, SQL_VARCHAR);
+}
+
+TEST_P(BytesAsParameter, Binary) {
+    bindParameter(SQL_C_BINARY, SQL_VARBINARY);
+}
+
+INSTANTIATE_TEST_SUITE_P(LeadingFEFF, BytesAsParameter, ::testing::ValuesIn(leading_feff_texts));
 
 // The column name and the column label, from a column alias with these bytes.
 class UTF8AsColumnName : public ServerTextTest {
@@ -197,6 +327,7 @@ TEST_P(UTF8AsColumnName, ColAttribute) {
 }
 
 INSTANTIATE_TEST_SUITE_P(UTFConversion, UTF8AsColumnName, ::testing::ValuesIn(server_texts));
+INSTANTIATE_TEST_SUITE_P(LeadingFEFF, UTF8AsColumnName, ::testing::ValuesIn(leading_feff_texts));
 
 // The message of a server exception, from a throwIf() message with these bytes between "<[" and "]>".
 class UTF8AsDiagMessage : public ServerTextTest {};
@@ -368,5 +499,15 @@ INSTANTIATE_TEST_SUITE_P(
         { { 'a', 0xD800, 'b' }, "61EFBFBD62", true },
         { { 'a', 0xDC00, 'b' }, "61EFBFBD62", true },
         { { 'a', 0xD800 }, "61EFBFBD", true },
+    })
+);
+
+INSTANTIATE_TEST_SUITE_P(
+    LeadingFEFF,
+    WCharAsUTF8,
+    ::testing::ValuesIn(std::vector<ApplicationText>{
+        { { 0xFEFF }, "EFBBBF", false },
+        { { 0xFEFF, 'a' }, "EFBBBF61", false },
+        { { 0xFEFF, 0xFEFF, 'a' }, "EFBBBFEFBBBF61", false },
     })
 );

@@ -2,12 +2,12 @@
 
 The expected values come from Python: `bytes.decode('utf-8', 'replace')` and `bytes.decode('utf-16-le', 'replace')`.
 Both replace each maximal subpart of an ill-formed UTF-8 sequence, and each unpaired UTF-16 surrogate, with U+FFFD
-(The Unicode Standard, section 3.9). ICU 75.1 (contrib/icu) gives the same values: the ICU build runs the test.
+(The Unicode Standard, section 3.9).
 
 Usage: python3 utf_conversion_ut_random_cases.py > utf_conversion_ut_random_cases.h
 
 The generator uses a fixed seed and only `random.Random.random()` and `randrange()`, so the output is the same on
-each run. No input starts with a byte order mark (see utf_conversion_ut.cpp).
+each run. No input starts with U+FEFF: utf_conversion_ut.cpp has its own cases for that.
 """
 
 import random

@@ -107,33 +107,12 @@ inline decltype(auto) fromUTF8<char>(const std::string & src, UnicodeConversionC
     return src;
 }
 
-template <>
-inline decltype(auto) fromUTF8<signed char>(const std::string & src, UnicodeConversionContext & context) {
-    auto && converted = fromUTF8<char>(src, context);
-    return std::basic_string<signed char>{converted.begin(), converted.end()};
-}
-
-template <>
-inline decltype(auto) fromUTF8<unsigned char>(const std::string & src, UnicodeConversionContext & context) {
-    auto && converted = fromUTF8<char>(src, context);
-    return std::basic_string<unsigned char>{converted.begin(), converted.end()};
-}
-
 #if !defined(_MSC_VER) || _MSC_VER >= 1920
 template <>
 inline decltype(auto) fromUTF8<char16_t>(const std::string & src, UnicodeConversionContext & context) {
     return utf::utf8ToUTF16(src);
 }
 
-#endif
-
-#if !defined(_MSC_VER) || _MSC_VER >= 1920
-template <>
-inline decltype(auto) fromUTF8<unsigned short>(const std::string & src, UnicodeConversionContext & context) {
-    static_assert(sizeof(unsigned short) == sizeof(char16_t), "unsigned short doesn't match char16_t exactly");
-    auto && converted = fromUTF8<char16_t>(src, context);
-    return std::basic_string<unsigned short>{converted.begin(), converted.end()};
-}
 #endif
 
 template <typename CharType>

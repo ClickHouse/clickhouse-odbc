@@ -27,37 +27,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-24.04]
+        build_type: [RelWithDebInfo]
         # MemorySanitizer is deliberately absent: it requires every library in the process
-        # (C++ standard library, OpenSSL, ICU, ...) to be MSan-instrumented, which is not
+        # (C++ standard library, OpenSSL, ...) to be MSan-instrumented, which is not
         # the case since the driver uses the system C++ standard library. Uninitialized
         # memory reads are covered by Valgrind's Memcheck instead, which needs no
         # instrumentation and runs against a regular build.
-        #
-        # Each entry is one job. The jobs are not a product of value lists, because GitHub
-        # merges an `include` entry that only adds a key (here `icu`) into the existing job
-        # with the same checker, instead of adding a job.
-        include:
-          - os: ubuntu-24.04
-            build_type: RelWithDebInfo
-            checker: address
-          - os: ubuntu-24.04
-            build_type: RelWithDebInfo
-            checker: undefined
-          - os: ubuntu-24.04
-            build_type: RelWithDebInfo
-            checker: valgrind
-          # Without ICU, the driver converts Unicode in driver/utils/conversion_std.h, as on Windows.
-          # No Valgrind job without ICU: it costs about 30 runner minutes, and Memcheck does not
-          # check the bounds of stack arrays, which AddressSanitizer does. Uninitialized reads on
-          # this path are not checked.
-          - os: ubuntu-24.04
-            build_type: RelWithDebInfo
-            checker: address
-            icu: without ICU
-          - os: ubuntu-24.04
-            build_type: RelWithDebInfo
-            checker: undefined
-            icu: without ICU
+        checker: [address, undefined, valgrind]
 
     runs-on: ${{ matrix.os }}
 
@@ -109,7 +86,6 @@ jobs:
         -DSANITIZE=${{ matrix.checker != 'valgrind' && matrix.checker || '' }}
         -DBUILD_TESTING=YES
         -DCH_ODBC_TEST_TLS=ON
-        -DCH_ODBC_USE_ICU=${{ matrix.icu == 'without ICU' && 'OFF' || 'ON' }}
 
     - name: Build
       run: >
