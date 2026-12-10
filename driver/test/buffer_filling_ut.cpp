@@ -5,8 +5,10 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <string>
 #include <tuple>
+#include <vector>
 
 template <typename CharType>
 class Strings
@@ -21,6 +23,7 @@ protected:
 
         const auto data_wstr = fromUTF8<CharType>(data_str);
         ASSERT_EQ(data_wstr.size(), data_str.size());
+        ASSERT_EQ(data_wstr, std::basic_string<CharType>(data_size, static_cast<CharType>(0b01011010)));
 
         const auto converted_data_size = data_wstr.size();
 
@@ -109,3 +112,33 @@ DECLARE_TEST_GROUP(SQLNarrowChar);
 DECLARE_TEST_GROUP(SQLWideChar);
 
 #undef DECLARE_TEST_GROUP
+
+// A result set converts all its values with one conversion context. fillOutputString() gives the converted value
+// back to the string pool of the context, and the next conversion takes it again, so the context keeps one large
+// buffer for each character type, not one for each value.
+template <typename CharType>
+void checkOneConversionBuffer() {
+    DefaultConversionContext context;
+    const std::string value(1024 * 1024, 'a');
+    std::vector<CharType> result(value.size() + 1);
+    std::int64_t returned_data_size = 0;
+
+    for (int i = 0; i < 10; ++i) {
+        const auto rc = fillOutputString<CharType>(value, result.data(), result.size(), &returned_data_size, false, context);
+        ASSERT_EQ(rc, SQL_SUCCESS);
+        ASSERT_EQ(returned_data_size, static_cast<std::int64_t>(value.size()));
+    }
+
+    std::size_t large_buffers = 0;
+    for (int i = 0; i < 10; ++i)
+        large_buffers += (context.string_pool.allocateString<CharType>().capacity() >= value.size());
+    EXPECT_EQ(large_buffers, 1u);
+}
+
+TEST(ConversionContext, OneBufferForNarrowValues) {
+    checkOneConversionBuffer<char>();
+}
+
+TEST(ConversionContext, OneBufferForWideValues) {
+    checkOneConversionBuffer<char16_t>();
+}

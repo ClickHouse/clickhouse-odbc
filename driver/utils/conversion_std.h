@@ -99,18 +99,24 @@ inline decltype(auto) toUTF8(const std::basic_string<CharType> & src) {
 template <typename CharType>
 inline decltype(auto) fromUTF8(const std::string & src, UnicodeConversionContext & context); // Leave unimplemented for general case.
 
+// The result is a string of the context's string pool. A caller that gives it back with retireString() lets the next
+// conversion reuse its capacity.
 template <>
 inline decltype(auto) fromUTF8<char>(const std::string & src, UnicodeConversionContext & context) {
 
     // TODO: implement conversion between specified locales.
 
-    return src;
+    auto dest = context.string_pool.allocateString<char>();
+    dest.assign(src);
+    return dest;
 }
 
 #if !defined(_MSC_VER) || _MSC_VER >= 1920
 template <>
 inline decltype(auto) fromUTF8<char16_t>(const std::string & src, UnicodeConversionContext & context) {
-    return utf::utf8ToUTF16(src);
+    auto dest = context.string_pool.allocateString<char16_t>();
+    utf::utf8ToUTF16(src, dest);
+    return dest;
 }
 
 #endif
