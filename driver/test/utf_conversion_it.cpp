@@ -187,12 +187,32 @@ TEST_P(UTF8AsWChar, BindCol) {
 INSTANTIATE_TEST_SUITE_P(UTFConversion, UTF8AsWChar, ::testing::ValuesIn(server_texts));
 INSTANTIATE_TEST_SUITE_P(LeadingFEFF, UTF8AsWChar, ::testing::ValuesIn(leading_feff_texts));
 
-// SQL_C_CHAR: the application gets the bytes that the server sends.
-class UTF8AsChar : public ServerTextTest {
+// SQL_C_CHAR and SQL_C_BINARY: the application gets the bytes that the server sends.
+class UTF8AsBytes : public ServerTextTest {
 protected:
     void execute() {
         auto query = fromUTF8<PTChar>("SELECT unhex('" + GetParam().hex + "') AS col");
         ODBC_CALL_ON_STMT_THROW(hstmt, SQLExecDirect(hstmt, ptcharCast(query.data()), SQL_NTS));
+    }
+
+    void getData(SQLSMALLINT c_type) {
+        execute();
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLFetch(hstmt));
+
+        char col[64] = {};
+        SQLLEN col_ind = 0;
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetData(hstmt, 1, c_type, col, sizeof(col), &col_ind));
+        check(col, col_ind, sizeof(col));
+    }
+
+    void bindCol(SQLSMALLINT c_type) {
+        execute();
+
+        char col[64] = {};
+        SQLLEN col_ind = 0;
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLBindCol(hstmt, 1, c_type, col, sizeof(col), &col_ind));
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLFetch(hstmt));
+        check(col, col_ind, sizeof(col));
     }
 
     void check(const char * col, SQLLEN col_ind, std::size_t col_size) {
@@ -204,27 +224,23 @@ protected:
     }
 };
 
-TEST_P(UTF8AsChar, GetData) {
-    execute();
-    ODBC_CALL_ON_STMT_THROW(hstmt, SQLFetch(hstmt));
-
-    char col[64] = {};
-    SQLLEN col_ind = 0;
-    ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetData(hstmt, 1, SQL_C_CHAR, col, sizeof(col), &col_ind));
-    check(col, col_ind, sizeof(col));
+TEST_P(UTF8AsBytes, GetDataChar) {
+    getData(SQL_C_CHAR);
 }
 
-TEST_P(UTF8AsChar, BindCol) {
-    execute();
-
-    char col[64] = {};
-    SQLLEN col_ind = 0;
-    ODBC_CALL_ON_STMT_THROW(hstmt, SQLBindCol(hstmt, 1, SQL_C_CHAR, col, sizeof(col), &col_ind));
-    ODBC_CALL_ON_STMT_THROW(hstmt, SQLFetch(hstmt));
-    check(col, col_ind, sizeof(col));
+TEST_P(UTF8AsBytes, GetDataBinary) {
+    getData(SQL_C_BINARY);
 }
 
-INSTANTIATE_TEST_SUITE_P(LeadingFEFF, UTF8AsChar, ::testing::ValuesIn(leading_feff_texts));
+TEST_P(UTF8AsBytes, BindColChar) {
+    bindCol(SQL_C_CHAR);
+}
+
+TEST_P(UTF8AsBytes, BindColBinary) {
+    bindCol(SQL_C_BINARY);
+}
+
+INSTANTIATE_TEST_SUITE_P(LeadingFEFF, UTF8AsBytes, ::testing::ValuesIn(leading_feff_texts));
 
 // SQL_C_CHAR and SQL_C_BINARY parameters: the server gets the bytes of the application.
 class BytesAsParameter : public ServerTextTest {
