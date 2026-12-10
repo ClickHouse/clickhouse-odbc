@@ -527,3 +527,20 @@ INSTANTIATE_TEST_SUITE_P(
         { { 0xFEFF, 0xFEFF, 'a' }, "EFBBBFEFBBBF61", false },
     })
 );
+
+// A query whose text starts with U+FEFF reaches the server with it: the server shows the text of the running query in
+// system.processes.
+class WCharQueryText : public ClientTestBase {};
+
+TEST_F(WCharQueryText, LeadingFEFF) {
+    if (!driverHasWFunctions(hdbc))
+        GTEST_SKIP() << w_functions_skip_reason;
+
+    const std::u16string query =
+        u"\uFEFFSELECT hex(substring(query, 1, 3)) AS col FROM system.processes WHERE query_id = queryID()";
+    std::vector<SQLWCHAR> query_text(query.begin(), query.end());
+    ODBC_CALL_ON_STMT_THROW(hstmt,
+        SQLExecDirectW(hstmt, query_text.data(), static_cast<SQLINTEGER>(query_text.size()))
+    );
+    checkHexColumn(hstmt, "EFBBBF");
+}
