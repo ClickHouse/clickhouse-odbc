@@ -464,7 +464,7 @@ TEST_F(StatementParametersTest, MarkersInQuotedTextAndComments) {
     SQLSMALLINT param_count = 0;
 
     auto insert_query = fromUTF8<PTChar>(
-        "INSERT INTO " + table + " (id, v) VALUES (?, 'Did he say \"yes\"?') -- id?");
+        "INSERT INTO " + table + " (id, v) -- id?\nVALUES (?, 'Did he say \"yes\"?')");
     STMT_OK(SQLPrepare(hstmt, ptcharCast(insert_query.data()), SQL_NTS));
     STMT_OK(SQLNumParams(hstmt, &param_count));
     ASSERT_EQ(param_count, 1);
