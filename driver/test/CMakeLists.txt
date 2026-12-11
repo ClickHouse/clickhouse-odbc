@@ -217,7 +217,6 @@ function (declare_odbc_test_targets libname UNICODE)
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_std.h
         ${PROJECT_SOURCE_DIR}/driver/utils/utf_convert.h
-        ${PROJECT_SOURCE_DIR}/driver/utils/conversion_icu.h
         misc_it.cpp
         datetime_it.cpp
         column_bindings_it.cpp
@@ -258,16 +257,6 @@ function (declare_odbc_test_targets libname UNICODE)
         target_link_libraries (${libname}-client-it PRIVATE ODBC::App)
     endif()
 
-    if (CH_ODBC_USE_ICU)
-        target_include_directories (${libname}-client-it
-            PUBLIC ch_contrib::icu
-        )
-
-        target_link_libraries (${libname}-client-it
-            PUBLIC ch_contrib::icu
-        )
-    endif ()
-
     target_include_directories (${libname}-client-it
         PRIVATE ${PROJECT_BINARY_DIR}
         PRIVATE ${PROJECT_SOURCE_DIR}
@@ -298,11 +287,6 @@ function (declare_odbc_test_targets libname UNICODE)
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion.h
         ${PROJECT_SOURCE_DIR}/driver/utils/conversion_std.h
         ${PROJECT_SOURCE_DIR}/driver/utils/utf_convert.h
-        ${PROJECT_SOURCE_DIR}/driver/utils/conversion_icu.h
-        ${PROJECT_SOURCE_DIR}/driver/utils/conversion_context.h
-        ${PROJECT_SOURCE_DIR}/driver/utils/conversion_context.cpp
-        ${PROJECT_SOURCE_DIR}/driver/utils/unicode_converter.h
-        ${PROJECT_SOURCE_DIR}/driver/utils/unicode_converter.cpp
     )
 
     target_include_directories(
@@ -329,16 +313,6 @@ function (declare_odbc_test_targets libname UNICODE)
         target_compile_definitions (${networking-it-target}
             PUBLIC UNICODE
             PUBLIC _UNICODE
-        )
-    endif ()
-
-    if (CH_ODBC_USE_ICU)
-        target_include_directories (${networking-it-target}
-            PUBLIC ch_contrib::icu
-        )
-
-        target_link_libraries (${networking-it-target}
-            PUBLIC ch_contrib::icu
         )
     endif ()
 
@@ -378,10 +352,6 @@ function (declare_odbc_test_targets libname UNICODE)
         else()
             target_link_libraries (${tls-it-target} PRIVATE ODBC::App)
         endif()
-
-        if (CH_ODBC_USE_ICU)
-            target_link_libraries (${tls-it-target} PUBLIC ch_contrib::icu)
-        endif ()
 
         target_include_directories (${tls-it-target}
             PRIVATE ${PROJECT_BINARY_DIR}

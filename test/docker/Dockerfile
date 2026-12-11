@@ -28,7 +28,6 @@ RUN apt-get update -y \
         python3-setuptools \
         libpoco-dev \
         libssl-dev \
-        libicu-dev \
         clang \
         llvm \
         lldb
@@ -49,9 +48,7 @@ RUN apt-get update -y \
 #        python3-pip \
 #        python3-devel \
 #        python3-setuptools \
-#        openssl-devel \
-#        libicu \
-#        libicu-devel
+#        openssl-devel
 #
 ## project requires cmake that is newer than installable with yum
 #ADD https://github.com/Kitware/CMake/releases/download/v3.20.6/cmake-3.20.6-linux-x86_64.sh .

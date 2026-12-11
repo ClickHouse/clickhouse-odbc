@@ -174,10 +174,11 @@ inline std::string encodeUTF8(std::size_t size, Decode && decode) {
     return dest;
 }
 
-inline std::u16string utf8ToUTF16(std::string_view src) {
+// Writes the UTF-16 form of src into dest, and keeps the capacity of dest.
+inline void utf8ToUTF16(std::string_view src, std::u16string & dest) {
     // A well-formed UTF-8 sequence never has fewer code units than its UTF-16 form, and each U+FFFD replaces
     // at least one byte: src.size() code units are enough.
-    std::u16string dest(src.size(), u'\0');
+    dest.resize(src.size());
     char16_t * cursor = dest.data();
 
     decodeUTF8(src, [&cursor] (char32_t code_point) {
@@ -192,6 +193,11 @@ inline std::u16string utf8ToUTF16(std::string_view src) {
     });
 
     dest.resize(static_cast<std::size_t>(cursor - dest.data()));
+}
+
+inline std::u16string utf8ToUTF16(std::string_view src) {
+    std::u16string dest;
+    utf8ToUTF16(src, dest);
     return dest;
 }
 
