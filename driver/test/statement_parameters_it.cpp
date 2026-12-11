@@ -1,10 +1,12 @@
 #include "driver/platform/platform.h"
 #include "driver/test/client_utils.h"
 #include "driver/test/client_test_base.h"
+#include "driver/test/result_set_reader.hpp"
 
 #include <gtest/gtest.h>
 
 #include <iostream>
+#include <random>
 #include <string>
 
 #include <cstring>
@@ -434,3 +436,56 @@ INSTANTIATE_TEST_SUITE_P(TypeConversion, ParameterColumnRoundTripDecimalAsString
         "-1.99999999999999999"
     )
 );
+
+TEST_F(StatementParametersTest, MarkersInQuotedTextAndComments) {
+    // A name of its own for each run: the ANSI and the Unicode tests can run at the same time.
+    const std::string table = "`param_markers?" + std::to_string(std::random_device{}()) + "`";
+
+    auto create_query = fromUTF8<PTChar>(
+        "CREATE TABLE " + table + " (id Int32, v String) ENGINE = MergeTree ORDER BY id");
+    STMT_OK(SQLExecDirect(hstmt, ptcharCast(create_query.data()), SQL_NTS));
+    STMT_OK(SQLFreeStmt(hstmt, SQL_CLOSE));
+
+    // Drop the table also when an assertion fails.
+    struct DropTable {
+        SQLHSTMT hstmt;
+        std::string table;
+        ~DropTable() {
+            SQLFreeStmt(hstmt, SQL_CLOSE);
+            SQLFreeStmt(hstmt, SQL_RESET_PARAMS);
+            auto drop_query = fromUTF8<PTChar>("DROP TABLE IF EXISTS " + table);
+            SQLExecDirect(hstmt, ptcharCast(drop_query.data()), SQL_NTS);
+            SQLFreeStmt(hstmt, SQL_CLOSE);
+        }
+    } drop_table{hstmt, table};
+
+    SQLINTEGER id = 1;
+    SQLLEN id_ind = 0;
+    SQLSMALLINT param_count = 0;
+
+    auto insert_query = fromUTF8<PTChar>(
+        "INSERT INTO " + table + " (id, v) VALUES (?, 'Did he say \"yes\"?') -- id?");
+    STMT_OK(SQLPrepare(hstmt, ptcharCast(insert_query.data()), SQL_NTS));
+    STMT_OK(SQLNumParams(hstmt, &param_count));
+    ASSERT_EQ(param_count, 1);
+    STMT_OK(SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &id, 0, &id_ind));
+    STMT_OK(SQLExecute(hstmt));
+    STMT_OK(SQLFreeStmt(hstmt, SQL_CLOSE));
+    STMT_OK(SQLFreeStmt(hstmt, SQL_RESET_PARAMS));
+
+    auto select_query = fromUTF8<PTChar>(
+        "SELECT v, $$a?b$$ AS h FROM " + table + " /* ? */ WHERE id = ?");
+    STMT_OK(SQLPrepare(hstmt, ptcharCast(select_query.data()), SQL_NTS));
+    STMT_OK(SQLNumParams(hstmt, &param_count));
+    ASSERT_EQ(param_count, 1);
+    STMT_OK(SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &id, 0, &id_ind));
+    STMT_OK(SQLExecute(hstmt));
+
+    {
+        ResultSetReader reader{hstmt};
+        ASSERT_TRUE(reader.fetch());
+        EXPECT_EQ(reader.getData<std::string>("v"), "Did he say \"yes\"?");
+        EXPECT_EQ(reader.getData<std::string>("h"), "a?b");
+        ASSERT_FALSE(reader.fetch());
+    }
+}

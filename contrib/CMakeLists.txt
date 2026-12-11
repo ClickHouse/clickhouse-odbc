@@ -39,6 +39,7 @@ endfunction()
 add_contrib (unixodbc-cmake unixodbc)
 add_contrib (nanodbc-cmake nanodbc)
 add_contrib (zstd-cmake zstd)
+add_contrib (clickhouse-lexer)
 
 if (OS_DARWIN OR OS_LINUX)
     # contrib/openssl-cmake is a copy from ClickHouse v26.8.25.14-lts, updated for upstream

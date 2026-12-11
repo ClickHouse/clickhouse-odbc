@@ -341,3 +341,64 @@ TEST_F(StatementBindingTest, FunctionLocate) {
     ASSERT_EQ(params["param_odbc_positional_2"], "haystack");
     ASSERT_EQ(params["param_odbc_positional_3"], "5");
 }
+
+// Each case: the query, the query that the driver sends, and the number of parameters. No parameter
+// is bound, so the type of each one is Nullable(Nothing).
+class StatementParameterMarkersTest
+    : public StatementBindingTest
+    , public ::testing::WithParamInterface<std::tuple<std::string, std::string, std::size_t>>
+{
+};
+
+TEST_P(StatementParameterMarkersTest, Replace) {
+    const auto & [query, expected_query, expected_count] = GetParam();
+    prepare(query);
+
+    auto [final_query, params] = execute();
+    EXPECT_EQ(final_query, expected_query);
+    EXPECT_EQ(params.size(), expected_count);
+}
+
+#define P1 "{odbc_positional_1:Nullable(Nothing)}"
+#define P2 "{odbc_positional_2:Nullable(Nothing)}"
+
+INSTANTIATE_TEST_SUITE_P(QuotedTextAndComments, StatementParameterMarkersTest,
+    ::testing::ValuesIn(std::initializer_list<std::tuple<std::string, std::string, std::size_t>>{
+        { "SELECT count() FROM `t?q`", "SELECT count() FROM `t?q`", 0 },
+        { "SELECT count() FROM `t@p`", "SELECT count() FROM `t@p`", 0 },
+        { "INSERT INTO `t?q` (id) VALUES (?)", "INSERT INTO `t?q` (id) VALUES (" P1 ")", 1 },
+        { R"(INSERT INTO s (v) VALUES ('Did he say "yes"?'))", R"(INSERT INTO s (v) VALUES ('Did he say "yes"?'))", 0 },
+        { R"(SELECT concat('a"b', '?'))", R"(SELECT concat('a"b', '?'))", 0 },
+        { R"(SELECT 1 AS "it's", ?)", R"(SELECT 1 AS "it's", )" P1, 1 },
+        { "SELECT $$a?b$$", "SELECT $$a?b$$", 0 },
+        { "SELECT $tag$a?b@c$tag$", "SELECT $tag$a?b@c$tag$", 0 },
+        { "SELECT 1 -- what @ is this", "SELECT 1 -- what @ is this", 0 },
+        { "SELECT ? -- what?\n, ?", "SELECT " P1 " -- what?\n, " P2, 2 },
+        { "SELECT ? /* a ? */", "SELECT " P1 " /* a ? */", 1 },
+        { "SELECT /* a /* ? */ ? */ ?", "SELECT /* a /* ? */ ? */ " P1, 1 },
+        { "SELECT 1 # what?", "SELECT 1 # what?", 0 },
+        { "SELECT 1 // what?", "SELECT 1 // what?", 0 },
+        { "SELECT \xE2\x80\x98" "a?b\xE2\x80\x99", "SELECT \xE2\x80\x98" "a?b\xE2\x80\x99", 0 },
+        { "SELECT 1 AS \xE2\x80\x9C" "a?b\xE2\x80\x9D", "SELECT 1 AS \xE2\x80\x9C" "a?b\xE2\x80\x9D", 0 },
+        { "SELECT `a, ?", "SELECT `a, ?", 0 },
+        { "SELECT 1 /* a, ?", "SELECT 1 /* a, ?", 0 },
+    }));
+
+INSTANTIATE_TEST_SUITE_P(Markers, StatementParameterMarkersTest,
+    ::testing::ValuesIn(std::initializer_list<std::tuple<std::string, std::string, std::size_t>>{
+        { "SELECT ?, ?", "SELECT " P1 ", " P2, 2 },
+        { R"(SELECT 'a?b', "c?d", ?)", R"(SELECT 'a?b', "c?d", )" P1, 1 },
+        { R"(SELECT 'it''s ?', 'it\'s ?', ?)", R"(SELECT 'it''s ?', 'it\'s ?', )" P1, 1 },
+        { "SELECT @p, @q_1", "SELECT {p:Nullable(Nothing)}, {q_1:Nullable(Nothing)}", 2 },
+        { R"(SELECT \?)", R"(SELECT \?)", 0 },
+        { R"(SELECT \\?)", R"(SELECT \\)" P1, 1 },
+        { "SELECT 'a?", "SELECT 'a?", 0 },
+    }));
+
+#undef P1
+#undef P2
+
+TEST_F(StatementBindingTest, AtSignWithoutName) {
+    EXPECT_THROW(prepare("SELECT @ 1"), SqlException);
+    EXPECT_THROW(prepare("SELECT @@version"), SqlException);
+}
