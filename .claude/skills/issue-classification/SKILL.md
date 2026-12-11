@@ -242,3 +242,22 @@ In this repository, "the client" is the driver.
 RowBinaryWithNamesAndTypes over HTTP (`driver/format/`), so only a request to add native code
 gets a native class. Its ZSTD compression (`driver/http_client.cpp`) is the HTTP
 `Content-Encoding`, not the compressed blocks of the native protocol.
+
+**ODBC conformance.** The label `spec-conformance` marks an issue in which the driver does not
+do what the ODBC specification requires. The label is not a class: it does not change the
+impacts, the area, or the priority, and it goes with any area. Apply it when both are true:
+
+1. The issue names the part of the
+   [ODBC reference](https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference)
+   that the driver breaks: a function page, the conversion tables (Appendix D), the state
+   transition tables (Appendix B), or the SQLSTATEs (Appendix A). When the issue does not name
+   it, add it in the triage comment.
+2. A run or the code shows the deviation.
+
+Examples: a wrong return code or SQLSTATE, a `SQLGetInfo` value in the wrong form or one that
+reports a feature that the driver does not have, a conversion that is different from the
+conversion tables, a wrong state transition.
+
+Do not apply the label when a third-party tool fails and no deviation from the specification is
+shown, or when an optional feature is missing and the driver does not report it as supported
+(`SQLGetInfo`, `SQLGetFunctions`).
