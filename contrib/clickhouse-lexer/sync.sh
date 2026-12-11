@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copy the lexer sources of a ClickHouse release into Parsers/, and record the release in VERSION.
+# Copy the lexer sources of a ClickHouse release into Parsers/, and record the release in VERSION.txt.
 #
 # Usage: contrib/clickhouse-lexer/sync.sh <release tag>   (for example v26.8.61.11-lts)
 #
@@ -20,7 +20,7 @@ fi
 FILES=(Lexer.cpp Lexer.h clickhouse_lexer.h)
 
 tag="$1"
-previous="$(cat VERSION)"
+previous="$(cat VERSION.txt)"
 raw="https://raw.githubusercontent.com/ClickHouse/ClickHouse"
 
 tmp="$(mktemp -d)"
@@ -37,7 +37,7 @@ for f in "${FILES[@]}"; do
     cp "$tmp/$f" "Parsers/$f"
 done
 cp "$tmp/LICENSE" LICENSE
-echo "$tag" > VERSION
+echo "$tag" > VERSION.txt
 
 if ! diff -u "$tmp/old-LexerStandalone.h" "$tmp/new-LexerStandalone.h"; then
     echo "The upstream LexerStandalone.h changed (diff above): check Parsers/LexerStandalone.h." >&2

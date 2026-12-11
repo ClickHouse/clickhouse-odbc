@@ -5,7 +5,9 @@ parameter markers (`?` and `@name`) of a query, so that it reads strings, quoted
 and comments as the server does.
 
 - `Parsers/Lexer.cpp`, `Parsers/Lexer.h`, `Parsers/clickhouse_lexer.h`: copies of the upstream
-  files, with no changes. `VERSION` is the ClickHouse release of the copies.
+  files, with no changes. `VERSION.txt` is the ClickHouse release of the copies. (Not `VERSION`:
+  this directory is an include directory, and on a case-insensitive file system the
+  `#include <version>` of the C++ standard library finds a file of that name.)
 - `Parsers/LexerStandalone.h`: a local file, not the upstream file of the same name. The upstream
   file is for a WebAssembly build with no standard library. The local file has the same helper
   functions for a normal build.
