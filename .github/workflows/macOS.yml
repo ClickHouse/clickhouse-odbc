@@ -2,8 +2,13 @@ name: Build and Test - macOS
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Build as for this release tag, for example v1.7.0-beta.1 (no assets are published)"
+        required: false
+        default: ""
   schedule:
-    - cron: '0 0 * * 1'
+    - cron: '23 1 * * *'
   push:
     branches: [ master ]
   pull_request:
@@ -34,6 +39,9 @@ jobs:
 
     env:
       CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
+      # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
+      # (test/run_cloud_tests.*).
+      CLOUD_TEST_SHARDS: 8
 
     strategy:
       fail-fast: false
@@ -87,13 +95,23 @@ jobs:
         brew install gcc gdb
         export COMPILER_PATH=$(brew prefix gcc)/bin
 
+    - name: Generate the TLS test certificates
+      run: ${{ github.workspace }}/source/test/tls/gen-certs.sh
+
     - name: Start ClickHouse server in background
       run: |
         curl https://clickhouse.com | bash
         sudo ./clickhouse install
+        # The TLS endpoints of the TLS integration tests (test/tls/server-config.xml). The config.d files
+        # merge in the order of their names, so tls.xml overrides the openssl.xml of `clickhouse install`.
+        sudo cp -R ${{ github.workspace }}/source/test/tls/certs /etc/clickhouse-server/certs
+        sudo cp ${{ github.workspace }}/source/test/tls/server-config.xml /etc/clickhouse-server/config.d/tls.xml
         sudo ./clickhouse start
 
     - name: Configure
+      # The tag gives the version suffix of a BETA, and must match the version (cmake/version.cmake).
+      env:
+        CH_ODBC_RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
       run: |
         dsn_list=(
           "ClickHouse DSN (ANSI)"
@@ -112,10 +130,12 @@ jobs:
         -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
         -DODBC_PROVIDER=${{ matrix.odbc_provider }} \
         -DTEST_DSN_LIST="$dsn_string" \
-        -DBUILD_TESTING=YES
+        -DBUILD_TESTING=YES \
+        -DCH_ODBC_TEST_TLS=ON \
+        -DCH_ODBC_RELEASE_TAG="$CH_ODBC_RELEASE_TAG"
 
     - name: Build
-      run: cmake --build ${{ github.workspace }}/build --config ${{ matrix.build_type }}
+      run: cmake --build ${{ github.workspace }}/build --config ${{ matrix.build_type }} --parallel "$(sysctl -n hw.ncpu)"
 
     - name: Package
       run: cmake --build ${{ github.workspace }}/build --config ${{ matrix.build_type }} --target package
@@ -148,6 +168,13 @@ jobs:
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
           -d "create database $database"
 
+        for ((i = 0; i < CLOUD_TEST_SHARDS; i++)); do
+          curl --fail-with-body -X POST \
+            "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
+            -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
+            -d "create database ${database}_$i"
+        done
+
     - name: Prepare ODBC ini configs
       run: |
         export ODBCSYSINI=${{ github.workspace }}/run
@@ -156,7 +183,7 @@ jobs:
 
         cat > $ODBCSYSINI/.odbcinst.ini <<-EOF
         [ODBC]
-        Trace     = 1
+        Trace     = 0
         TraceFile = ${{ github.workspace }}/run/odbc-driver-manager-trace.log
         Debug     = 1
         DebugFile = ${{ github.workspace }}/run/odbc-driver-manager-debug.log
@@ -178,7 +205,7 @@ jobs:
 
         cat > $ODBCSYSINI/.odbc.ini <<-EOF
         [ODBC]
-        Trace     = 1
+        Trace     = 0
         TraceFile = ${{ github.workspace }}/run/odbc-driver-manager-trace.log
         Debug     = 1
         DebugFile = ${{ github.workspace }}/run/odbc-driver-manager-debug.log
@@ -240,6 +267,26 @@ jobs:
         Compression   = 1
         EOF
 
+        # One Cloud DSN for each shard of the Cloud tests, each with its own database (test/run_cloud_tests.sh).
+        if [ -n "$TEST_DATABASE" ]; then
+          for ((i = 0; i < CLOUD_TEST_SHARDS; i++)); do
+            for kind in ANSI Unicode; do
+              cat >> $ODBCSYSINI/.odbc.ini <<-EOF
+        [ClickHouse AWS $kind ZSTD $i]
+        Driver        = ClickHouse ODBC Driver ($kind)
+        Description   = Test DSN for ClickHouse ODBC Driver ($kind), Cloud shard $i
+        Url           = https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?database=${TEST_DATABASE}_$i
+        Username      = default
+        Password      = ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}
+        DriverLog     = yes
+        DriverLogFile = ${{ github.workspace }}/run/clickhouse-odbc-driver-cloud-$i.log
+        Compression   = 1
+
+        EOF
+            done
+          done
+        fi
+
     - name: Test - Run C++ integration tests
       working-directory: ${{ github.workspace }}/build
       env:
@@ -248,12 +295,10 @@ jobs:
         ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst.ini
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
       run: |
-        if [[ "${{ matrix.odbc_provider }}" == "iODBC" ]]; then
-          export GTEST_FILTER="-PerformanceTest.*"
-        fi
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)'
+        ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
     - name: Test - Run C++ integration tests in the Cloud
+      timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
       env:
@@ -261,9 +306,37 @@ jobs:
         ODBCSYSINI: ""  # Must be set for `ODBCINSTINI` and `ODBCINI` to work
         ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst.ini
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
-        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:PerformanceTest*:DateTime*:ScalarFunctionsTest.CONVERT
+        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT
       run: |
-        ctest --output-on-failure --build-config ${{ matrix.build_type }} -R '.*-dsn-[45]'
+        bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
+          "ClickHouse AWS ANSI ZSTD" "ClickHouse AWS Unicode ZSTD"
+
+    - name: Test - Run C++ TLS integration tests
+      working-directory: ${{ github.workspace }}/build
+      env:
+        CH_ODBC_TLS_TEST_URL_TEST_CA: https://localhost:8443
+        CH_ODBC_TLS_TEST_URL_OTHER_CA: https://localhost:8444
+        CH_ODBC_TLS_TEST_URL_WRONG_HOST: https://localhost:8445
+        CH_ODBC_TLS_TEST_URL_CLIENT_CERTIFICATE: https://localhost:8446
+        CH_ODBC_TLS_TEST_CERTS: ${{ github.workspace }}/source/test/tls/certs
+      run: |
+        # The case SystemStore needs the test CA in the default store of the bundled OpenSSL
+        # (OPENSSLDIR=/etc/ssl; OpenSSL does not read the macOS keychain). It goes into the hashed
+        # directory /etc/ssl/certs, and is removed again after the tests.
+        ca=/etc/ssl/certs/$(openssl x509 -hash -noout -in "$CH_ODBC_TLS_TEST_CERTS/ca.crt").0
+        if [[ -e $ca ]]; then
+          echo "::error::$ca exists already"
+          exit 1
+        fi
+        sudo cp "$CH_ODBC_TLS_TEST_CERTS/ca.crt" "$ca"
+        status=0
+        ctest --output-on-failure --no-tests=error --build-config ${{ matrix.build_type }} -L tls || status=$?
+        sudo rm "$ca"
+        if [[ $status -ne 0 ]]; then
+          # The endpoints that the server listens on, and the ones that it could not open.
+          sudo grep -E 'Listening for|Listen .* failed' /var/log/clickhouse-server/clickhouse-server.log || true
+        fi
+        exit $status
 
     - name: Drop Test Database
       if: always() && env.CLOUD_TESTS_ENABLED == 'true' && env.TEST_DATABASE != ''
@@ -276,6 +349,12 @@ jobs:
           "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
           -d "drop database if exists $TEST_DATABASE"
+        for ((i = 0; i < CLOUD_TEST_SHARDS; i++)); do
+          curl -X POST \
+            "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
+            -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
+            -d "drop database if exists ${TEST_DATABASE}_$i"
+        done
 
   # Publishing is kept out of `build_and_test`, so the build, the tests and all the third-party code
   # they pull in never hold a token that can modify the release. This job runs no repository code.

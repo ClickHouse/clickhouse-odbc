@@ -23,6 +23,7 @@
 #define CURL_DISABLE_FTP 1
 #define CURL_DISABLE_GOPHER 1
 #define CURL_DISABLE_HSTS 1
+#define CURL_DISABLE_HTTPSIG 1
 #define CURL_DISABLE_IMAP 1
 #define CURL_DISABLE_IPFS 1
 #define CURL_DISABLE_KERBEROS_AUTH 1
@@ -31,10 +32,8 @@
 #define CURL_DISABLE_MQTT 1
 #define CURL_DISABLE_NEGOTIATE_AUTH 1
 #define CURL_DISABLE_NETRC 1
-#define CURL_DISABLE_NTLM 1
 #define CURL_DISABLE_POP3 1
 #define CURL_DISABLE_RTSP 1
-#define CURL_DISABLE_SMB 1
 #define CURL_DISABLE_SMTP 1
 #define CURL_DISABLE_TELNET 1
 #define CURL_DISABLE_TFTP 1
@@ -54,7 +53,6 @@
 #define HAVE_GETSOCKNAME 1
 #define HAVE_LOCALE_H 1
 #define HAVE_RECV 1
-#define HAVE_SELECT 1
 #define HAVE_SEND 1
 #define HAVE_SETLOCALE 1
 #define HAVE_SIGNAL 1
@@ -65,7 +63,6 @@
 #define HAVE_STRUCT_TIMEVAL 1
 #define HAVE_SYS_TYPES_H 1
 #define HAVE_UTIME 1
-#define STDC_HEADERS 1
 
 #define SIZEOF_INT 4
 #define SIZEOF_CURL_OFF_T 8
@@ -75,8 +72,8 @@
 
 /* ---- Windows: Schannel, Windows threads ---------------------------------------------------------- */
 
+#define USE_RESOLV_THREADED 1
 #define USE_SCHANNEL 1
-#define USE_THREADS_WIN32 1
 #define USE_WIN32_CRYPTO 1
 #define USE_WINDOWS_SSPI 1
 
@@ -103,8 +100,9 @@
 
 /* ---- Linux and macOS: OpenSSL (bundled), POSIX threads ------------------------------------------- */
 
+#define HAVE_THREADS_POSIX 1
 #define USE_OPENSSL 1
-#define USE_THREADS_POSIX 1
+#define USE_RESOLV_THREADED 1
 #define _FILE_OFFSET_BITS 64
 
 /* No CA bundle location is built in: the default verify paths of the bundled OpenSSL are used. */
@@ -122,12 +120,12 @@
 #define HAVE_CLOCK_GETTIME_MONOTONIC_RAW 1
 #define HAVE_DECL_FSEEKO 1
 #define HAVE_DIRENT_H 1
+#define HAVE_FCHMOD 1
 #define HAVE_FCNTL 1
 #define HAVE_FCNTL_O_NONBLOCK 1
 #define HAVE_FNMATCH 1
 #define HAVE_FSEEKO 1
 #define HAVE_FSETXATTR 1
-#define HAVE_FTRUNCATE 1
 #define HAVE_GETEUID 1
 #define HAVE_GETIFADDRS 1
 #define HAVE_GETPPID 1
@@ -138,14 +136,13 @@
 #define HAVE_GMTIME_R 1
 #define HAVE_IFADDRS_H 1
 #define HAVE_IF_NAMETOINDEX 1
-#define HAVE_INET_NTOP 1
-#define HAVE_INET_PTON 1
 #define HAVE_IOCTL_FIONBIO 1
 #define HAVE_IOCTL_SIOCGIFADDR 1
 #define HAVE_LIBGEN_H 1
 #define HAVE_LOCALTIME_R 1
 #define HAVE_NETDB_H 1
 #define HAVE_NETINET_IN_H 1
+#define HAVE_NETINET_IP_H 1
 #define HAVE_NETINET_TCP_H 1
 #define HAVE_NETINET_UDP_H 1
 #define HAVE_NET_IF_H 1
@@ -153,7 +150,6 @@
 #define HAVE_PIPE 1
 #define HAVE_POLL 1
 #define HAVE_POLL_H 1
-#define HAVE_PTHREAD_H 1
 #define HAVE_PWD_H 1
 #define HAVE_REALPATH 1
 #define HAVE_SA_FAMILY_T 1
@@ -163,7 +159,6 @@
 #define HAVE_SIGACTION 1
 #define HAVE_SIGINTERRUPT 1
 #define HAVE_SIGSETJMP 1
-#define HAVE_SNPRINTF 1
 #define HAVE_SOCKETPAIR 1
 #define HAVE_STDATOMIC_H 1
 #define HAVE_STRCASECMP 1
@@ -209,6 +204,7 @@
 #define HAVE_BUILTIN_AVAILABLE 1
 #define HAVE_FSETXATTR_6 1
 #define HAVE_MACH_ABSOLUTE_TIME 1
+#define HAVE_MEMSET_S 1
 #define HAVE_POSIX_STRERROR_R 1
 #define HAVE_SYS_FILIO_H 1
 #define HAVE_SYS_SOCKIO_H 1

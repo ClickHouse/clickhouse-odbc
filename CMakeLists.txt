@@ -27,6 +27,18 @@ project (
     LANGUAGES C CXX
 )
 
+# Releases use a three-part version (X.Y.Z), which leaves the tweak part empty. The Windows version
+# resource (driver/platform/win/resource.rc) needs four numbers, so the tweak part defaults to 0.
+if ("${PROJECT_VERSION_TWEAK}" STREQUAL "")
+    set (PROJECT_VERSION_TWEAK 0)
+endif ()
+
+include (cmake/version.cmake)
+set (CH_ODBC_RELEASE_TAG "" CACHE STRING "The tag of the GitHub Release that this build is for (see cmake/version.cmake)")
+ch_odbc_version_suffix_from_tag ("${PROJECT_VERSION}" "${CH_ODBC_RELEASE_TAG}" CH_ODBC_VERSION_SUFFIX)
+set (CH_ODBC_VERSION_STRING "${PROJECT_VERSION}${CH_ODBC_VERSION_SUFFIX}" CACHE INTERNAL "The driver version that users see")
+message (STATUS "Driver version: ${CH_ODBC_VERSION_STRING}")
+
 set (CMAKE_C_STANDARD 11)
 set (CMAKE_C_STANDARD_REQUIRED 1)
 
@@ -66,8 +78,8 @@ set (BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 option (CH_ODBC_ALLOW_UNSAFE_DISPATCH "Allow unchecked handle dispatching (may slightly increase performance in some scenarios)" ON)
 option (CH_ODBC_ENABLE_INSTALL "Enable install targets (required for packaging)" ON)
 cmake_dependent_option (CH_ODBC_ENABLE_TESTING "Enable test targets" ON "BUILD_TESTING" OFF)
+cmake_dependent_option (CH_ODBC_TEST_TLS "Enable the TLS integration tests (they need the TLS test server of test/docker-compose.tls.yml)" OFF "CH_ODBC_ENABLE_TESTING" OFF)
 option (CH_ODBC_ENABLE_CODE_COVERAGE "Enable Code Coverage" OFF)
-cmake_dependent_option (CH_ODBC_USE_ICU "Use ICU library, instead of C++ STD, for Unicode conversions" ON "NOT MSVC" OFF)
 
 set (CH_ODBC_DEFAULT_DSN_ANSI "ClickHouse DSN (ANSI)" CACHE STRING "Default ANSI DSN name")
 set (CH_ODBC_DEFAULT_DSN_UNICODE "ClickHouse DSN (Unicode)" CACHE STRING "Default Unicode DSN name")
@@ -166,10 +178,6 @@ endif ()
 
 add_subdirectory (contrib EXCLUDE_FROM_ALL)
 
-if (NOT CH_ODBC_USE_ICU)
-    message (WARNING "Not using ICU")
-endif ()
-
 add_subdirectory(contrib/poco)
 
 
@@ -177,6 +185,7 @@ if (CH_ODBC_ENABLE_TESTING)
     include (CTest)
     enable_testing ()
     include (GoogleTest)
+    add_subdirectory (test/cmake)
 
     if (NOT TEST_DSN_LIST)
         set (TEST_DSN_LIST "${CH_ODBC_DEFAULT_DSN_ANSI};${CH_ODBC_DEFAULT_DSN_UNICODE}")
@@ -283,6 +292,8 @@ if (CH_ODBC_ENABLE_INSTALL)
     endif ()
 
     set (CPACK_PROJECT_CONFIG_FILE "${PROJECT_SOURCE_DIR}/CPackLists.txt")
+    # Read by CPackLists.txt: the suffix of a BETA goes into the file names of the packages.
+    set (CPACK_CH_ODBC_VERSION_SUFFIX "${CH_ODBC_VERSION_SUFFIX}")
 
     set (CPACK_PACKAGE_VENDOR "ClickHouse, Inc.")
     set (CPACK_PACKAGE_DESCRIPTION "The official ODBC driver implementation for accessing ClickHouse as a data source.")

@@ -36,14 +36,15 @@ function(add_contrib cmake_folder)
     add_subdirectory (${cmake_folder})
 endfunction()
 
-add_contrib (icu-cmake icu)
 add_contrib (unixodbc-cmake unixodbc)
 add_contrib (nanodbc-cmake nanodbc)
 add_contrib (zstd-cmake zstd)
 
 if (OS_DARWIN OR OS_LINUX)
-    # contrib/openssl-cmake is a verbatim copy from ClickHouse; keep it that way and
-    # adapt it from here instead.
+    # contrib/openssl-cmake is a copy from ClickHouse v26.8.25.14-lts, updated for upstream
+    # OpenSSL 3.5.10: the source list, opensslv.h and the generated parameter names. Newer
+    # ClickHouse copies need the ClickHouse fork of OpenSSL: their generated headers call its
+    # stack thunks. Keep all other adaptations here.
     if (OS_LINUX AND ARCH_AMD64 AND NOT OPENSSL_NO_ASM AND NOT CH_ODBC_ASM_HAS_AVXIFMA)
         # OpenSSL's x86_64 assembly uses AVX-IFMA (`{vex} vpmadd52luq`), which needs
         # LLVM >= 16 or GNU binutils >= 2.40.

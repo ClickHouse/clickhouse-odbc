@@ -1,8 +1,8 @@
 #pragma once
 
 #include "driver/utils/string_pool.h"
+#include "driver/utils/utf_convert.h"
 
-#include <codecvt>
 #include <locale>
 #include <string>
 #include <type_traits>
@@ -10,8 +10,6 @@
 class UnicodeConversionContext {
 public:
     StringPool string_pool{10};
-
-    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> utf8_utf16_converter;
 };
 
 // In future, this will become an aggregate context that will do proper date/time, etc., conversions also.
@@ -53,16 +51,16 @@ inline std::string toUTF8(const char16_t * src, SQLLEN length = SQL_NTS) {
     if (!src || (length != SQL_NTS && length <= 0))
         return {};
 
-    std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t> convert;
-    return (length == SQL_NTS ? convert.to_bytes(src) : convert.to_bytes(src, src + length));
+    const auto size = (length == SQL_NTS ? std::char_traits<char16_t>::length(src) : static_cast<std::size_t>(length));
+    return utf::utf16ToUTF8(src, size);
 }
 
 inline std::string toUTF8(const wchar_t * src, SQLLEN length = SQL_NTS) {
     if (!src || (length != SQL_NTS && length <= 0))
         return {};
 
-    std::wstring_convert<std::codecvt_utf8_utf16<wchar_t>, wchar_t> convert;
-    return (length == SQL_NTS ? convert.to_bytes(src) : convert.to_bytes(src, src + length));
+    const auto size = (length == SQL_NTS ? std::char_traits<wchar_t>::length(src) : static_cast<std::size_t>(length));
+    return utf::wideToUTF8(src, size);
 }
 
 inline decltype(auto) toUTF8(const signed char * src, SQLLEN length = SQL_NTS) {
@@ -101,41 +99,26 @@ inline decltype(auto) toUTF8(const std::basic_string<CharType> & src) {
 template <typename CharType>
 inline decltype(auto) fromUTF8(const std::string & src, UnicodeConversionContext & context); // Leave unimplemented for general case.
 
+// The result is a string of the context's string pool. A caller that gives it back with retireString() lets the next
+// conversion reuse its capacity.
 template <>
 inline decltype(auto) fromUTF8<char>(const std::string & src, UnicodeConversionContext & context) {
 
     // TODO: implement conversion between specified locales.
 
-    return src;
-}
-
-template <>
-inline decltype(auto) fromUTF8<signed char>(const std::string & src, UnicodeConversionContext & context) {
-    auto && converted = fromUTF8<char>(src, context);
-    return std::basic_string<signed char>{converted.begin(), converted.end()};
-}
-
-template <>
-inline decltype(auto) fromUTF8<unsigned char>(const std::string & src, UnicodeConversionContext & context) {
-    auto && converted = fromUTF8<char>(src, context);
-    return std::basic_string<unsigned char>{converted.begin(), converted.end()};
+    auto dest = context.string_pool.allocateString<char>();
+    dest.assign(src);
+    return dest;
 }
 
 #if !defined(_MSC_VER) || _MSC_VER >= 1920
 template <>
 inline decltype(auto) fromUTF8<char16_t>(const std::string & src, UnicodeConversionContext & context) {
-    return context.utf8_utf16_converter.from_bytes(src);
+    auto dest = context.string_pool.allocateString<char16_t>();
+    utf::utf8ToUTF16(src, dest);
+    return dest;
 }
 
-#endif
-
-#if !defined(_MSC_VER) || _MSC_VER >= 1920
-template <>
-inline decltype(auto) fromUTF8<unsigned short>(const std::string & src, UnicodeConversionContext & context) {
-    static_assert(sizeof(unsigned short) == sizeof(char16_t), "unsigned short doesn't match char16_t exactly");
-    auto && converted = fromUTF8<char16_t>(src, context);
-    return std::basic_string<unsigned short>{converted.begin(), converted.end()};
-}
 #endif
 
 template <typename CharType>
