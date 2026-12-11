@@ -3,7 +3,7 @@ name: Build and Test - macOS
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 0 * * 1'
+    - cron: '23 1 * * *'
   push:
     branches: [ master ]
   pull_request:
