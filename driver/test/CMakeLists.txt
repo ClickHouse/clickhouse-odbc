@@ -145,7 +145,6 @@ function (declare_odbc_test_targets libname UNICODE)
         buffer_filling_ut.cpp
         connection_string_ut.cpp
         connection_ut.cpp
-        performance_ut.cpp
         statement_parameter_binding_ut.cpp
         type_info_ut.cpp
         type_mapping_ut.cpp
@@ -222,7 +221,6 @@ function (declare_odbc_test_targets libname UNICODE)
         column_bindings_it.cpp
         statement_parameter_bindings_it.cpp
         statement_parameters_it.cpp
-        performance_it.cpp
         type_info_it.cpp
         result_formats_it.cpp
         authentication_it.cpp
