@@ -3,7 +3,7 @@ name: Sanitize - Linux
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 0 * * 1'
+    - cron: '53 1 * * *'
   push:
     branches: [ master ]
   pull_request:
