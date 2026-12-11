@@ -33,6 +33,12 @@ if ("${PROJECT_VERSION_TWEAK}" STREQUAL "")
     set (PROJECT_VERSION_TWEAK 0)
 endif ()
 
+include (cmake/version.cmake)
+set (CH_ODBC_RELEASE_TAG "" CACHE STRING "The tag of the GitHub Release that this build is for (see cmake/version.cmake)")
+ch_odbc_version_suffix_from_tag ("${PROJECT_VERSION}" "${CH_ODBC_RELEASE_TAG}" CH_ODBC_VERSION_SUFFIX)
+set (CH_ODBC_VERSION_STRING "${PROJECT_VERSION}${CH_ODBC_VERSION_SUFFIX}" CACHE INTERNAL "The driver version that users see")
+message (STATUS "Driver version: ${CH_ODBC_VERSION_STRING}")
+
 set (CMAKE_C_STANDARD 11)
 set (CMAKE_C_STANDARD_REQUIRED 1)
 
@@ -179,6 +185,7 @@ if (CH_ODBC_ENABLE_TESTING)
     include (CTest)
     enable_testing ()
     include (GoogleTest)
+    add_subdirectory (test/cmake)
 
     if (NOT TEST_DSN_LIST)
         set (TEST_DSN_LIST "${CH_ODBC_DEFAULT_DSN_ANSI};${CH_ODBC_DEFAULT_DSN_UNICODE}")
@@ -285,6 +292,8 @@ if (CH_ODBC_ENABLE_INSTALL)
     endif ()
 
     set (CPACK_PROJECT_CONFIG_FILE "${PROJECT_SOURCE_DIR}/CPackLists.txt")
+    # Read by CPackLists.txt: the suffix of a BETA goes into the file names of the packages.
+    set (CPACK_CH_ODBC_VERSION_SUFFIX "${CH_ODBC_VERSION_SUFFIX}")
 
     set (CPACK_PACKAGE_VENDOR "ClickHouse, Inc.")
     set (CPACK_PACKAGE_DESCRIPTION "The official ODBC driver implementation for accessing ClickHouse as a data source.")

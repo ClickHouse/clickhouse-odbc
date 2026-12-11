@@ -2,6 +2,11 @@ name: Windows Sign Binaries
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Build as for this release tag, for example v1.7.0-beta.1 (no assets are published)"
+        required: false
+        default: ""
   release:
     types:
       - published
@@ -57,6 +62,9 @@ jobs:
         arch: ${{ matrix.architecture }}
 
     - name: Configure with CMake
+      # The tag gives the version suffix of a BETA, and must match the version (cmake/version.cmake).
+      env:
+        CH_ODBC_RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
       run: >
         cmake -S ${{ github.workspace }}/source -B ${{ github.workspace }}/build
         -A ${{ fromJSON('{"x86": "Win32", "x64": "x64"}')[matrix.architecture] }}
@@ -65,6 +73,7 @@ jobs:
         -DODBC_PROVIDER=${{ matrix.odbc_provider }}
         -DTEST_DSN_LIST="ClickHouse DSN ANSI;ClickHouse DSN Unicode"
         -DBUILD_TESTING=NO
+        -DCH_ODBC_RELEASE_TAG="$env:CH_ODBC_RELEASE_TAG"
 
     - name: Build
       run: cmake --build ${{ github.workspace }}/build --config ${{ matrix.build_type }}
@@ -150,8 +159,8 @@ jobs:
         $msi = Get-ChildItem -Path "${{ github.workspace }}\build" -Filter "clickhouse-odbc-*.msi" | Select-Object -First 1
         if (-not $msi) { throw "MSI package not found" }
 
-        $versionMatch = Select-String -Path "${{ github.workspace }}\build\CMakeCache.txt" -Pattern '^CMAKE_PROJECT_VERSION:\w+=(.+)$' | Select-Object -First 1
-        if (-not $versionMatch) { throw "CMAKE_PROJECT_VERSION not found in CMakeCache.txt" }
+        $versionMatch = Select-String -Path "${{ github.workspace }}\build\CMakeCache.txt" -Pattern '^CH_ODBC_VERSION_STRING:\w+=(.+)$' | Select-Object -First 1
+        if (-not $versionMatch) { throw "CH_ODBC_VERSION_STRING not found in CMakeCache.txt" }
         $version = $versionMatch.Matches[0].Groups[1].Value.Trim()
 
         $extractDir = "${{ github.workspace }}\run\msi-extract"

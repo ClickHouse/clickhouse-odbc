@@ -2,6 +2,11 @@ name: Build and Test - macOS
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Build as for this release tag, for example v1.7.0-beta.1 (no assets are published)"
+        required: false
+        default: ""
   schedule:
     - cron: '0 0 * * 1'
   push:
@@ -104,6 +109,9 @@ jobs:
         sudo ./clickhouse start
 
     - name: Configure
+      # The tag gives the version suffix of a BETA, and must match the version (cmake/version.cmake).
+      env:
+        CH_ODBC_RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
       run: |
         dsn_list=(
           "ClickHouse DSN (ANSI)"
@@ -123,7 +131,8 @@ jobs:
         -DODBC_PROVIDER=${{ matrix.odbc_provider }} \
         -DTEST_DSN_LIST="$dsn_string" \
         -DBUILD_TESTING=YES \
-        -DCH_ODBC_TEST_TLS=ON
+        -DCH_ODBC_TEST_TLS=ON \
+        -DCH_ODBC_RELEASE_TAG="$CH_ODBC_RELEASE_TAG"
 
     - name: Build
       run: cmake --build ${{ github.workspace }}/build --config ${{ matrix.build_type }} --parallel "$(sysctl -n hw.ncpu)"
