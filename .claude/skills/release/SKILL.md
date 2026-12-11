@@ -552,11 +552,6 @@ A BETA is a candidate for its final release: `v1.7.0-beta.1`, then perhaps
   > [!IMPORTANT]
   > This is a beta version of <ver>. Report problems in a GitHub issue.
   ```
-- **Windows upgrade.** The MSI has a fixed product code (#266). The MSI of a BETA
-  and the MSI of its final release have the same product code and the same
-  version (`1.7.0`). So Windows Installer probably does not upgrade from the
-  BETA to the final release. Until #266 is fixed, tell users in the BETA notes
-  and in the final notes to uninstall the BETA first.
 - **Branch.** A BETA can come from another branch than `master`. 1.4.4.20251018
   came from `beta-1.4.4`. Ask the human for the branch in Step 1, and write it to
   the state file as `branch`. All steps then use `$branch`: the range in Step 2,
