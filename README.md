@@ -157,7 +157,7 @@ Additional requirements exist for each platform, which also depend on whether pa
 
 Clone the repo without `--recursive`, and initialize the submodules with `git submodule update --init`, as in the steps below. A recursive clone also clones the test submodules of the bundled OpenSSL, which the build does not use.
 
-A clone made before the bundled OpenSSL came from upstream still fetches `contrib/openssl` from the ClickHouse fork. Run `git submodule sync contrib/openssl` once in it, before `git submodule update --init`.
+A clone made before the bundled OpenSSL and unixODBC came from upstream still fetches `contrib/openssl` and `contrib/unixodbc` from the ClickHouse forks. Run `git submodule sync` once in it, before `git submodule update --init`.
 
 See the exact steps for each platform in the corresponding section below:
 

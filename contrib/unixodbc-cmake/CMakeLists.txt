@@ -9,10 +9,15 @@ if (NOT ENABLE_ODBC)
     return()
 endif()
 
+# The submodule is upstream unixODBC at 7e3cc4de4: the v2.3.14 tag and the next four commits (the
+# version 2.3.15pre, and three changes of the Driver Manager only; the last one fixes a buffer
+# overflow when the trace writes a long diagnostic message, if HAVE_SNPRINTF is defined, as the
+# private/config.h files here do). No release has that fix yet. The driver library links no
+# Driver Manager code, only the test executables do.
 set (LIBRARY_DIR "${CMAKE_SOURCE_DIR}/contrib/unixodbc")
-# The submodule is the unixODBC git repository, which does not have libltdl (the release
-# tarball has it). libltdl/ here has the files of libltdl/ of unixODBC-2.3.14.tar.gz that this
-# file builds (libtool 2.4.6), as they are in the tarball.
+# The unixODBC git repository does not have libltdl (the release tarball has it). libltdl/ here has
+# the files of libltdl/ of unixODBC-2.3.14.tar.gz that this file builds (libtool 2.4.6), as they
+# are in the tarball.
 set (LTDL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/libltdl")
 
 if (ARCH_AARCH64)
@@ -319,7 +324,7 @@ target_include_directories (_unixodbc
     PRIVATE
         "${GENERATED_FILES_DIR}/private"
     PUBLIC
-        # The headers that configure generates: unixodbc_conf.h, and unixodbc.h, which include/sqltypes.h includes.
+        # unixodbc.h, which include/sqltypes.h includes: configure generates it.
         "${GENERATED_FILES_DIR}"
         "${LIBRARY_DIR}/include"
 )
