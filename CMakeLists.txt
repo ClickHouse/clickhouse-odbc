@@ -27,6 +27,12 @@ project (
     LANGUAGES C CXX
 )
 
+# Releases use a three-part version (X.Y.Z), which leaves the tweak part empty. The Windows version
+# resource (driver/platform/win/resource.rc) needs four numbers, so the tweak part defaults to 0.
+if ("${PROJECT_VERSION_TWEAK}" STREQUAL "")
+    set (PROJECT_VERSION_TWEAK 0)
+endif ()
+
 set (CMAKE_C_STANDARD 11)
 set (CMAKE_C_STANDARD_REQUIRED 1)
 
