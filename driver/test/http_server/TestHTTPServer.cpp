@@ -94,10 +94,12 @@ asio::awaitable<void> TcpServer::process_connection(tcp::socket socket)
         std::istringstream header_stream(headers);
         const auto content_size = read_content_length(header_stream);
 
+        std::string body;
         if (content_size != CHUNKED_ENCODED_CONTENT_LENGTH) {
             if (read_buffer.size() < content_size)
                 co_await asio::async_read(socket, read_buffer, asio::transfer_exactly(content_size - read_buffer.size()));
-            read_buffer.consume(content_size);
+            body.resize(content_size);
+            stream.read(body.data(), body.size());
         } else {
             const auto body_size = co_await asio::async_read_until(socket, read_buffer, chunk_encoding_terminator);
             read_buffer.consume(body_size);
@@ -107,7 +109,13 @@ asio::awaitable<void> TcpServer::process_connection(tcp::socket socket)
         KeepAlive response_keep_alive;
         {
             std::lock_guard lock(response_mutex);
-            response = data;
+            received_requests.push_back({headers, std::move(body)});
+            if (queued_responses.empty()) {
+                response = data;
+            } else {
+                response = std::move(queued_responses.front());
+                queued_responses.pop_front();
+            }
             response_keep_alive = keep_alive;
         }
         auto [write_error, bytes_written] = co_await asio::async_write(socket, asio::buffer(response), asio::as_tuple);

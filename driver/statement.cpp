@@ -1,5 +1,6 @@
 #include "driver/platform/platform.h"
 #include "driver/utils/utils.h"
+#include "driver/utils/read_only_query.h"
 #include "driver/escaping/lexer.h"
 #include "driver/escaping/escape_sequences.h"
 #include "driver/statement.h"
@@ -22,6 +23,17 @@ static bool isNullParamValue(const ParamBindingInfo & binding_info) noexcept {
         binding_info.value == nullptr ||
         (binding_info.indicator != nullptr && *binding_info.indicator == SQL_NULL_DATA)
     );
+}
+
+// Returns true if the URL has a `query` parameter (in any case). The server puts the value of this
+// parameter, a line break and the request body together into one query. Thus the body alone does
+// not tell what the query does: e.g. `?query=INSERT INTO t` and the body `SELECT 1` insert a row.
+static bool hasQueryParameter(const Poco::URI & uri) {
+    for (const auto & parameter : uri.getQueryParameters()) {
+        if (Poco::UTF8::icompare(parameter.first, "query") == 0)
+            return true;
+    }
+    return false;
 }
 
 Statement::Statement(Connection & connection)
@@ -201,9 +213,7 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
     request.url = uri.toString();
     request.body = std::make_shared<const std::string>(prepared_query);
     request.headers = {
-        connection.access_token.empty()
-            ? "Authorization: Basic " + connection.buildCredentialsString()
-            : "Authorization: Bearer " + connection.access_token,
+        connection.buildAuthorizationHeader(), // must be the first header, see below
         "User-Agent: " + connection.buildUserAgentString(),
         std::string("Accept-Encoding: ") + (connection.enable_http_compression ? "zstd" : "none"),
     };
@@ -214,31 +224,69 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
     // executing the query already, and sending it again could execute it twice. curl itself
     // re-sends a request only if a reused keep-alive connection turned out to be closed before
     // any part of the response arrived.
-    int redirect_count = 0;
-    for (; redirect_count < connection.redirect_limit; ++redirect_count) {
-        response.reset();
-        response = std::make_unique<HttpResponse>(connection.session, request);
-        const auto status = response->getStatus();
-        LOG("HTTP response: status=" << status
-            << " transfer_encoding=" << response->getHeader("Transfer-Encoding")
-            << " content_length=" << response->getHeader("Content-Length")
-            << " content_encoding=" << response->getHeader("Content-Encoding"));
-        if (status != 307 && status != 308)
-            break;
+    // Sends `request` and follows the redirects.
+    auto send_request = [&] {
+        int redirect_count = 0;
+        for (; redirect_count < connection.redirect_limit; ++redirect_count) {
+            response.reset();
+            response = std::make_unique<HttpResponse>(connection.session, request);
+            const auto status = response->getStatus();
+            LOG("HTTP response: status=" << status
+                << " transfer_encoding=" << response->getHeader("Transfer-Encoding")
+                << " content_length=" << response->getHeader("Content-Length")
+                << " content_encoding=" << response->getHeader("Content-Encoding"));
+            if (status != 307 && status != 308)
+                break;
 
-        const auto redirect_url = response->getRedirectUrl();
-        if (redirect_url.empty())
-            throw std::runtime_error("HTTP status code: " + std::to_string(status) + ", but no Location header in the response");
+            const auto redirect_url = response->getRedirectUrl();
+            if (redirect_url.empty())
+                throw std::runtime_error("HTTP status code: " + std::to_string(status) + ", but no Location header in the response");
 
-        Poco::URI location(redirect_url);
-        location.setUserInfo("");
-        LOG("Redirected to " << location.toString() << ", redirect index=" << redirect_count + 1 << "/" << connection.redirect_limit);
+            Poco::URI location(redirect_url);
+            location.setUserInfo("");
+            LOG("Redirected to " << location.toString() << ", redirect index=" << redirect_count + 1 << "/" << connection.redirect_limit);
 
-        // Never follow a redirect to another scheme: e.g. https -> http would send the credentials in clear text.
-        if (Poco::UTF8::icompare(location.getScheme(), scheme) != 0)
-            throw std::runtime_error("Redirect to a different scheme is not allowed: " + location.toString());
+            // Never follow a redirect to another scheme: e.g. https -> http would send the credentials in clear text.
+            if (Poco::UTF8::icompare(location.getScheme(), scheme) != 0)
+                throw std::runtime_error("Redirect to a different scheme is not allowed: " + location.toString());
 
-        request.url = location.toString();
+            request.url = location.toString();
+        }
+    };
+
+    const auto request_url = request.url;
+    send_request();
+
+    // With OAuth, the driver does not decode the ClickHouse JWT, so it does not know when the JWT
+    // expires: it uses the JWT until the server rejects it. The server adds the X-ClickHouse-Query-Id
+    // header only after it has authenticated the request, so a rejected JWT gives an authentication
+    // error without this header. Like clickhouse-connect (its pull request #1240), the driver then:
+    // - gets a new JWT and sends a read (see isReadOnlyQuery) again, once. The URL must not have a
+    //   `query` parameter (see hasQueryParameter): with SQL in the URL, a body that is a read can
+    //   be a part of a write;
+    // - does not send any other request again, and reports the error. The next request gets a new
+    //   JWT. A proxy can remove the header from an error that came after the query started, so the
+    //   driver cannot be sure that a query that writes data did not run.
+    // An authentication error with the header (also with an empty value) came after the server
+    // started the query, e.g. when a materialized view writes to a remote server with a wrong
+    // password. The driver reports the error, keeps the JWT, and does not send the request again,
+    // because the query could run twice.
+    if (
+        connection.oauth &&
+        response->getStatus() != 200 &&
+        !response->hasHeader("X-ClickHouse-Query-Id") &&
+        ClickHouseException::isAuthenticationFailure(response->getHeader(exception_code_header_name))
+    ) {
+        connection.oauth->invalidateJWT();
+        if (isReadOnlyQuery(prepared_query) && !hasQueryParameter(uri)) {
+            LOG("The server rejected the ClickHouse JWT, sending the read again with a new one. Received error: " << response->readAll(1 << 20));
+            request.url = request_url;
+            request.headers.front() = connection.buildAuthorizationHeader();
+            send_request();
+        }
+        else {
+            LOG("The server rejected the ClickHouse JWT. The request is not a read, or its URL has a query parameter, so the driver does not send it again. The next request gets a new JWT.");
+        }
     }
 
     query_id = response->getHeader("X-ClickHouse-Query-Id");

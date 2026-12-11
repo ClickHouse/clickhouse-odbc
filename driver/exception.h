@@ -35,12 +35,16 @@ public:
 
     const std::string & getExceptionCode() const { return exception_code; }
 
-private:
     // Codes meaning that the supplied credentials were rejected:
     // 192 UNKNOWN_USER, 193 WRONG_PASSWORD, 194 REQUIRED_PASSWORD, 516 AUTHENTICATION_FAILED, 720 USER_EXPIRED.
-    // These are reported as SQLSTATE 28000 "Invalid authorization specification".
+    static bool isAuthenticationFailure(const std::string & code) {
+        return (code == "192" || code == "193" || code == "194" || code == "516" || code == "720");
+    }
+
+private:
+    // Authentication failures are reported as SQLSTATE 28000 "Invalid authorization specification".
     static std::string sqlStateForExceptionCode(const std::string & code) {
-        if (code == "192" || code == "193" || code == "194" || code == "516" || code == "720")
+        if (isAuthenticationFailure(code))
             return "28000";
         return "HY000";
     }
