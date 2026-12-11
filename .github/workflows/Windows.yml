@@ -313,7 +313,7 @@ jobs:
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && matrix.architecture == 'x64' }}
       working-directory: ${{ github.workspace }}/build
       env:
-        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:PerformanceTest*:DateTime*:ScalarFunctionsTest.CONVERT
+        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT
       run: |
         & "${{ github.workspace }}\source\test\run_cloud_tests.ps1" -Shards ([int]$env:CLOUD_TEST_SHARDS) `
           -BinDir "driver\test\${{ matrix.build_type }}" -Dsns "ClickHouse AWS ANSI ZSTD", "ClickHouse AWS Unicode ZSTD"
