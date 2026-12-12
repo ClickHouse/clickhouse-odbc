@@ -154,3 +154,35 @@ TEST(FloatToNumeric, Convert) {
     EXPECT_EQ(convert(1000000.0, 0), "1000000");
     EXPECT_EQ(convert(1e-300, 0), "0");
 }
+
+TEST(NumericParameter, UsesScaleOfBoundValue) {
+    const auto convert = [] (std::uint16_t val, SQLSCHAR value_scale, std::int16_t decimal_digits) {
+        SQL_NUMERIC_STRUCT numeric;
+        value_manip::to_null(numeric);
+        numeric.precision = 9;
+        numeric.scale = value_scale;
+        numeric.sign = 1;
+        numeric.val[0] = val & 0xff;
+        numeric.val[1] = val >> 8;
+
+        SQLLEN ind = sizeof(numeric);
+        BindingInfo binding;
+        binding.c_type = SQL_C_NUMERIC;
+        binding.value = &numeric;
+        binding.value_size = &ind;
+        binding.indicator = &ind;
+        binding.precision = 18;
+        binding.scale = decimal_digits; // DecimalDigits of SQLBindParameter.
+
+        std::string result;
+        value_manip::to_null(result);
+        value_manip::from_buffer<SQL_NUMERIC_STRUCT>::template to_value<std::string>::convert(binding, result);
+        return result;
+    };
+
+    EXPECT_EQ(convert(1239, 2, 2), "12.39");
+    EXPECT_EQ(convert(1239, 2, 4), "12.39");
+    EXPECT_EQ(convert(1239, 0, 2), "1239");
+    EXPECT_EQ(convert(12, -3, 0), "12000");
+    EXPECT_EQ(convert(0, -3, 0), "0");
+}
