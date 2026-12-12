@@ -781,7 +781,6 @@
 00974_fix_join_on
 00974_full_outer_join
 00974_low_cardinality_cast
-00975_json_hang
 00975_move_partition_merge_tree
 00975_recursive_materialized_view
 00975_values_list
@@ -3154,6 +3153,7 @@
 02681_comparsion_tuple_elimination_ast
 02681_group_array_too_large_size
 02682_quantiles_too_large_size
+02683_native_too_large_size
 02684_bson
 02685_bson2
 02686_bson3
@@ -3181,6 +3181,7 @@
 02705_settings_check_changed_flag
 02706_array_map_tuples
 02706_kolmogorov_smirnov_test
+02706_show_columns
 02707_analyzer_nested_lambdas_types
 02707_skip_index_with_in
 02708_dotProduct
@@ -3209,6 +3210,7 @@
 02724_jit_logical_functions
 02724_mutliple_storage_join
 02724_persist_interval_type
+02724_show_indexes
 02725_agg_projection_respect_PK
 02725_alias_columns_should_not_allow_compression_codec
 02725_alias_with_restricted_keywords
@@ -4767,6 +4769,7 @@
 03565_clickhouse_smaller_indexes_first
 03565_union_all_nullptr
 03566_analyzer_single_with_scope
+03566_inconsistent_formatting_functions_codecs
 03566_low_cardinality_nan_unique
 03566_one_row_summing_merge_tree
 03567_analyzer_single_with_scope_cycle
@@ -5307,7 +5310,6 @@
 03811_inconsistent_formatting_storage_alias
 03811_inconsistent_formatting_ttl_where_alias
 03811_sparse_column_aggregation_with_sum
-03811_test_hint_after_comment
 03812_column_function_prewhere_filter
 03812_fuse_function_pass_nullable_argument
 03812_join_order_ubsan_overflow
@@ -7103,6 +7105,7 @@
 04507_dpsub_chained_outer_join_null_side
 04507_exclusion_search_max_steps
 04507_intersect_except_all_packed_composite_key
+04507_json_bracket_subcolumn_collision_guard
 04507_lwu_merge_on_key_duplicate_keys
 04507_materialized_cte_union_merge
 04507_mvt_encode_state_serialize
@@ -7799,6 +7802,7 @@
 04839_lazy_materialization_for_join_final
 04839_mixed_type_scalar_non_constant_rhs_in
 04839_trivial_group_by_limit_aggregate_projection
+04840_json_skip_index_combined_subcolumn
 04840_trivial_group_by_limit_projection_guards
 04841_logsql_subquery_rate_scope
 04843_part_minmax_block_columns_setting_widened_merge
@@ -8693,6 +8697,7 @@
 05241_external_distinct_coalescing
 05241_groupbitmap_invalid_run_container
 05241_lateral_join_buffered_join_overflow_break
+05241_lower_upper_ascii_byte_range
 05241_mv_source_final_sample_in_subquery_issue_123270
 05241_parquet_hash_filter_output_type_value_space
 05241_row_policy_after_final_float_sorting_key
@@ -9201,7 +9206,7 @@
 #     (SQL_VARCHAR), text ['a']; expected: Array(String)
 #   Issue: not filed yet
 #   Protocols: http
-#   Tests: 798
+#   Tests: 801
 # 00007_array  # [type-name-string]
 # 00035_function_array_return_type  # [type-name-string]
 # 00047_stored_aggregates_complex  # [type-name-string]
@@ -9927,6 +9932,8 @@
 # 05212_timeseries_old_version_time_series_outer_column  # [type-name-string]
 # 05212_url_hierarchy_boundaries  # [type-name-string]
 # 05213_json_shared_data_size_subcolumn_advanced  # [type-name-string]
+# 05213_promql_quantile_over_time  # [type-name-string]
+# 05215_promql_predict_linear  # [type-name-string]
 # 05216_columns_cache_json_dynamic_const  # [type-name-string]
 # 05217_external_distinct_nested_keys  # [type-name-string]
 # 05218_json_has_null_typed_path_subobject  # [type-name-string]
@@ -9955,6 +9962,7 @@
 # 05237_timeseries_first_to_grid_functions  # [type-name-string]
 # 05238_aggregate_parameter_types_always_printed  # [type-name-string]
 # 05238_dpsub_conflict_detector_cross_join_kind  # [type-name-string]
+# 05241_prometheus_query_timestamp  # [type-name-string]
 # 05242_time_series_range_max_elements  # [type-name-string]
 # 05243_query_log_join_columns_create_populate  # [type-name-string]
 # 05243_query_log_spilled_to_disk_distinct  # [type-name-string]
@@ -10138,7 +10146,7 @@
 #     SQLExecDirect("SELECT 1 ? 2 : 3")  -- SYNTAX_ERROR at ((): (Nothing)} 2 : 3; expected: 2
 #   Issue: not filed yet
 #   Protocols: http
-#   Tests: 117
+#   Tests: 118
 # 00087_math_functions  # [sql-scan-ternary]
 # 00129_quantile_timing_weighted  # [sql-scan-ternary]
 # 00175_if_num_arrays  # [sql-scan-ternary]
@@ -10176,6 +10184,7 @@
 # 00835_if_generic_case  # [sql-scan-ternary]
 # 00901_joint_entropy  # [sql-scan-ternary]
 # 00904_array_with_constant_2  # [sql-scan-ternary]
+# 00975_json_hang  # [sql-scan-ternary]
 # 01043_categorical_iv  # [sql-scan-ternary]
 # 01053_if_chain_check  # [sql-scan-ternary]
 # 01055_compact_parts  # [sql-scan-ternary]
@@ -10356,27 +10365,6 @@
 # 05236_generate_random_time_bfloat16  # [time-range]
 
 #-----------------------------------------------------------------------------
-# [sql-scan] client: Parameter markers are found in comments, identifiers and heredocs
-#   The marker scan knows only '...' and "..." (and a " in '...' breaks it), not comments, backticks
-#   or $$...$$. Wrong values without an error, or [42000] for a bare @.
-#   Reproduction:
-#     SQLExecDirect("SELECT $$a?b$$")  -- driver: a{odbc_positional_1:Nullable(Nothing)}b; expected: a?b
-#     SQLExecDirect("SELECT 1 -- what @ is this")  -- [42000]; expected: 1
-#   Issue: not filed yet
-#   Protocols: http
-#   Tests: 10
-# 02683_native_too_large_size  # [sql-scan]
-# 02706_show_columns  # [sql-scan]
-# 02724_show_indexes  # [sql-scan]
-# 03566_inconsistent_formatting_functions_codecs  # [sql-scan]
-# 04507_json_bracket_subcolumn_collision_guard  # [sql-scan]
-# 04840_json_skip_index_combined_subcolumn  # [sql-scan]
-# 05213_promql_quantile_over_time  # [sql-scan]
-# 05215_promql_predict_linear  # [sql-scan]
-# 05241_lower_upper_ascii_byte_range  # [sql-scan]
-# 05241_prometheus_query_timestamp  # [sql-scan]
-
-#-----------------------------------------------------------------------------
 # [float-subnormal] client: SQL_C_DOUBLE / SQL_C_FLOAT fail for subnormal values
 #   std::stod / std::stof give out_of_range.
 #   Reproduction:
@@ -10395,14 +10383,17 @@
 #-----------------------------------------------------------------------------
 # [sql-scan-at-sign] client: ClickHouse syntax with @ is taken as a named parameter
 #   The driver's @name parameter extension takes @ in code.
+#   Also the JSON subcolumn syntax json.@path: 04115_json_combined_subcolumn_empty_json and
+#   04331_type_json_allow_duplicated_key_with_literal_and_nested_object_typed_paths, listed in [escape-scan].
 #   Reproduction:
 #     SQLExecDirect("DROP USER IF EXISTS u1@'%'")  -- [42000] Syntax error or access violation
 #   Issue: not filed yet
 #   Protocols: http
-#   Tests: 5
+#   Tests: 6
 # 01075_allowed_client_hosts  # [sql-scan-at-sign]
 # 01292_create_user  # [sql-scan-at-sign]
 # 01293_create_role  # [sql-scan-at-sign]
+# 03811_test_hint_after_comment  # [sql-scan-at-sign]
 # 04671_kql_string_operators  # [sql-scan-at-sign]
 # 05059_user_query_parameter_identifier  # [sql-scan-at-sign]
 

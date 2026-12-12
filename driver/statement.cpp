@@ -9,6 +9,8 @@
 #include <Poco/UUID.h>
 #include <Poco/UUIDGenerator.h>
 
+#include <Parsers/Lexer.h>
+
 #include <cctype>
 #include <cstdio>
 
@@ -284,8 +286,6 @@ void Statement::extractParametersinfo() {
 
     parameters.clear();
 
-    // TODO: implement this all in an upgraded Lexer.
-
     Poco::UUIDGenerator uuid_gen;
     auto generate_placeholder = [&] () {
         std::string placeholder;
@@ -296,77 +296,61 @@ void Statement::extractParametersinfo() {
         return placeholder;
     };
 
-    // Replace all unquoted ? characters with a placeholder and populate 'parameters' array.
-    char quoted_by = '\0';
-    for (std::size_t i = 0; i < query.size(); ++i) {
-        const char curr = query[i];
-        const char next = (i < query.size() ? query[i + 1] : '\0');
+    // Replace each parameter marker (? or @name) with a placeholder, and populate 'parameters'.
+    // The lexer of ClickHouse finds the markers, so a ? or an @ in a string, a quoted name, a
+    // heredoc or a comment is not a marker. A marker right after a backslash is not a marker.
+    std::string marked_query;
+    marked_query.reserve(query.size());
+    std::size_t copied_up_to = 0;
 
-        switch (curr) {
-            case '\\': {
-                ++i; // Skip the next char unconditionally.
-                break;
-            }
+    const char * const query_begin = query.data();
+    DB::Lexer lexer(query_begin, query_begin + query.size());
+    const char * escaped_token_begin = nullptr;
 
-            case '"':
-            case '\'': {
-                if (quoted_by == curr) {
-                    if (next == curr) {
-                        ++i; // Skip the next char unconditionally: '' or "" SQL escaping.
-                        break;
-                    }
-                    else {
-                        quoted_by = '\0';
-                    }
+    for (auto token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken()) {
+        const bool escaped = (token.begin == escaped_token_begin);
+        const bool is_backslash = (token.type == DB::TokenType::Error && token.size() == 1 && *token.begin == '\\');
+        escaped_token_begin = (is_backslash && !escaped ? token.end : nullptr);
+
+        if (escaped)
+            continue;
+
+        ParamInfo param_info;
+        const std::size_t i = token.begin - query_begin;
+
+        if (token.type == DB::TokenType::At || token.type == DB::TokenType::DoubleAt) {
+            param_info.name = '@';
+            for (std::size_t j = i + 1; j < query.size(); ++j) {
+                const auto jcurr = static_cast<unsigned char>(query[j]);
+                if (
+                    jcurr == '_' ||
+                    std::isalpha(jcurr) ||
+                    (std::isdigit(jcurr) && j > i + 1)
+                ) {
+                    param_info.name += static_cast<char>(jcurr);
                 }
                 else {
-                    quoted_by = curr;
+                    break;
                 }
-                break;
             }
 
-            case '?': {
-                if (quoted_by == '\0') {
-                    ParamInfo param_info;
-                    param_info.tmp_placeholder = generate_placeholder();
-                    query.replace(i, 1, param_info.tmp_placeholder);
-                    i += param_info.tmp_placeholder.size() - 1; // - 1 to compensate for's next ++i
-                    parameters.emplace_back(param_info);
-                }
-                break;
-            }
-
-            case '@': {
-                if (quoted_by == '\0') {
-                    ParamInfo param_info;
-
-                    param_info.name = '@';
-                    for (std::size_t j = i + 1; j < query.size(); ++j) {
-                        const char jcurr = query[j];
-                        if (
-                            jcurr == '_' ||
-                            std::isalpha(jcurr) ||
-                            (std::isdigit(jcurr) && j > i + 1)
-                        ) {
-                            param_info.name += jcurr;
-                        }
-                        else {
-                            break;
-                        }
-                    }
-
-                    if (param_info.name.size() == 1)
-                        throw SqlException("Syntax error or access violation", "42000");
-
-                    param_info.tmp_placeholder = generate_placeholder();
-                    query.replace(i, param_info.name.size(), param_info.tmp_placeholder);
-                    i += param_info.tmp_placeholder.size() - 1; // - 1 to compensate for's next ++i
-                    parameters.emplace_back(param_info);
-                }
-                break;
-            }
+            if (param_info.name.size() == 1)
+                throw SqlException("Syntax error or access violation", "42000");
         }
+        else if (token.type != DB::TokenType::QuestionMark) {
+            continue;
+        }
+
+        const std::size_t marker_size = (param_info.name.empty() ? 1 : param_info.name.size());
+        param_info.tmp_placeholder = generate_placeholder();
+        marked_query.append(query, copied_up_to, i - copied_up_to);
+        marked_query += param_info.tmp_placeholder;
+        copied_up_to = i + marker_size;
+        parameters.emplace_back(param_info);
     }
+
+    marked_query.append(query, copied_up_to);
+    query = std::move(marked_query);
 
     // Access the biggest record to [possibly] create all missing ones.
     if (ipd_record_count < parameters.size())

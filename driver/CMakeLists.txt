@@ -145,6 +145,7 @@ target_link_libraries (${libname}-impl
     PUBLIC ch_contrib::curl
     PUBLIC ch_contrib::zstd
     PUBLIC Threads::Threads
+    PRIVATE ch_contrib::clickhouse_lexer
 )
 if (OS_WINDOWS)
     target_link_libraries (${libname}-impl
