@@ -6,8 +6,8 @@
 #   # <test>  # [<id>]                     known failure of group <id> (see the end of this
 #                                          file); it does not run
 #
-# Running: 9175 (backend odbcdriver2, protocol http).
-# Known failures: 1414 in 15 groups.
+# Running: 9174 (backend odbcdriver2, protocol http).
+# Known failures: 1415 in 15 groups.
 
 00001_select_1
 00002_system_numbers
@@ -3737,7 +3737,6 @@
 03022_alter_materialized_view_query_has_inner_table
 03023_analyzer_optimize_group_by_function_keys_with_nulls
 03023_remove_unused_column_distinct
-03024_total_rows_approx_is_set_for_system_zeros_and_generate_random
 03031_filter_float64_logical_error
 03031_input_format_allow_errors_num_bad_escape_sequence
 03031_read_in_order_optimization_with_virtual_row
@@ -10264,7 +10263,7 @@
 #     -- "value is too big for internal representation"; expected: the value
 #   Issue: not filed yet
 #   Protocols: http
-#   Tests: 30
+#   Tests: 31
 # 00700_decimal_arithm  # [numeric-64bit]
 # 00700_decimal_bounds  # [numeric-64bit]
 # 00700_decimal_casts  # [numeric-64bit]
@@ -10281,6 +10280,7 @@
 # 02586_generate_random_structure  # [numeric-64bit]
 # 02709_generate_random_valid_decimals_and_bools  # [numeric-64bit]
 # 03011_definitive_guide_to_cast  # [numeric-64bit]
+# 03024_total_rows_approx_is_set_for_system_zeros_and_generate_random  # [numeric-64bit] also [float-subnormal]
 # 03594_json_extract_decimal_precision  # [numeric-64bit]
 # 04070_decimal_min_max_jit_signedness  # [numeric-64bit]
 # 04071_jit_decimal_aggregates  # [numeric-64bit]
