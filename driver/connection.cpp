@@ -10,7 +10,10 @@
 #include <random>
 
 // Returns a value safe to write to the log or to an error message: secrets are masked.
-static std::string loggableValue(const std::string & key, const std::string & value) {
+std::string loggableValue(const std::string & key, const std::string & value) {
+    if (Poco::UTF8::icompare(key, INI_URL) == 0) {
+        return maskUrlPassword(value);
+    }
     if (
         Poco::UTF8::icompare(key, INI_PWD) == 0 ||
         Poco::UTF8::icompare(key, INI_PASSWORD) == 0 ||
