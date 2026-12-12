@@ -6,3 +6,9 @@ if (
 )
     set (CPACK_PACKAGING_INSTALL_PREFIX "${CPACK_PACKAGE_INSTALL_DIRECTORY}")
 endif ()
+
+# A BETA has the suffix of its release tag (for example -beta.1) in the file names of the packages.
+# CPACK_PACKAGE_VERSION keeps the numeric version: the MSI version accepts numbers only.
+if (CPACK_CH_ODBC_VERSION_SUFFIX)
+    set (CPACK_PACKAGE_FILE_NAME "${CPACK_PACKAGE_NAME}-${CPACK_PACKAGE_VERSION}${CPACK_CH_ODBC_VERSION_SUFFIX}-${CPACK_SYSTEM_NAME}")
+endif ()

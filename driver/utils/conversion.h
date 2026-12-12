@@ -117,27 +117,4 @@ inline std::size_t stringBufferLength<SQLTCHAR>(const SQLTCHAR * str) {
     return stringBufferLength(reinterpret_cast<const PTChar*>(str));
 }
 
-template <typename CharType>
-inline std::size_t stringLengthUTF8(const std::basic_string<CharType> & str) {
-    return stringLengthUTF8(make_string_view(str));
-}
-
-template <typename CharType>
-inline std::size_t stringLengthUTF8(const CharType * str, const std::size_t size) {
-    if (!str || !size)
-        return 0;
-
-    return stringLengthUTF8(std::basic_string_view<CharType>{str, size});
-}
-
-template <typename CharType>
-inline std::size_t stringLengthUTF8(const CharType * str) {
-    return stringLengthUTF8(str, stringBufferLength(str));
-}
-
-
-#if defined(WORKAROUND_USE_ICU)
-#   include "driver/utils/conversion_icu.h"
-#else
-#   include "driver/utils/conversion_std.h"
-#endif
+#include "driver/utils/conversion_std.h"

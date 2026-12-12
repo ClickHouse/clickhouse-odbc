@@ -87,6 +87,9 @@ jobs:
             release)
               if [[ "$RELEASE_PRERELEASE" == "true" ]]; then
                 echo "Release ${RELEASE_TAG} is a prerelease; skipping."
+              elif [[ "$RELEASE_TAG" == *-* ]]; then
+                # A BETA (v1.7.0-beta.1) that was published without the prerelease flag.
+                echo "Release ${RELEASE_TAG} has a prerelease suffix; skipping."
               elif [[ "${RELEASE_TAG#v}" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
                 minor="${BASH_REMATCH[2]}"
                 patch="${BASH_REMATCH[3]}"
