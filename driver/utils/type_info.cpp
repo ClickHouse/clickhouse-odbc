@@ -1,10 +1,12 @@
 #include "driver/utils/type_info.h"
 
+#include <algorithm>
 #include <charconv>
 #include <ctime>
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_map>
 #include <Poco/String.h>
 
@@ -326,6 +328,29 @@ std::optional<SQL_TIMESTAMP_STRUCT> parse_datetime(const std::string & src)
         .second = (SQLUSMALLINT)tm.tm_sec,
         .fraction = fraction,
     };
+}
+
+bool isTimeBeyondTimeOfDay(const std::string & src) noexcept {
+    const bool negative = (!src.empty() && src[0] == '-');
+    const std::size_t hours_begin = (negative ? 1 : 0);
+    const std::size_t hours_end = src.find(':');
+    if (hours_end == std::string::npos || hours_end == hours_begin)
+        return false;
+
+    const auto is_digit = [] (char c) { return c >= '0' && c <= '9'; };
+    if (!std::all_of(src.begin() + hours_begin, src.begin() + hours_end, is_digit))
+        return false;
+
+    // The rest is 'MM:SS' with an optional fraction.
+    const std::string_view rest = std::string_view(src).substr(hours_end + 1);
+    if (rest.size() < 5 || !is_digit(rest[0]) || !is_digit(rest[1]) || rest[2] != ':' || !is_digit(rest[3]) || !is_digit(rest[4]))
+        return false;
+    if (rest.size() > 5 && (rest[5] != '.' || rest.size() == 6 || !std::all_of(rest.begin() + 6, rest.end(), is_digit)))
+        return false;
+
+    unsigned hours = 0;
+    const auto [ptr, ec] = std::from_chars(src.data() + hours_begin, src.data() + hours_end, hours);
+    return negative || ec != std::errc{} || hours >= 24;
 }
 
 std::string convertCTypeToDataSourceType(const BoundTypeInfo & type_info) {

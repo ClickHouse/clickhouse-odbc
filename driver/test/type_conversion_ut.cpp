@@ -154,3 +154,33 @@ TEST(FloatToNumeric, Convert) {
     EXPECT_EQ(convert(1000000.0, 0), "1000000");
     EXPECT_EQ(convert(1e-300, 0), "0");
 }
+
+TEST(TimeOfDayOutOfRange, ReportedAs22008) {
+    const auto state_of = [] (const std::string & src, auto & dest) -> std::string {
+        try {
+            value_manip::from_value<std::string>::template to_value<std::decay_t<decltype(dest)>>::convert(src, dest);
+        } catch (const SqlException & ex) {
+            return ex.getSQLState();
+        } catch (const std::exception &) {
+            return "HY000";
+        }
+        return "";
+    };
+
+    for (const std::string src : {"-01:02:03", "24:00:00", "999:59:59", "-999:59:59", "24:00:00.5"}) {
+        SQL_TIME_STRUCT time{};
+        SQL_TIMESTAMP_STRUCT timestamp{};
+        EXPECT_EQ(state_of(src, time), "22008") << src;
+        EXPECT_EQ(state_of(src, timestamp), "22008") << src;
+    }
+
+    for (const std::string src : {"00:00:00", "12:34:56", "23:59:59", "23:59:59.999"}) {
+        SQL_TIME_STRUCT time{};
+        EXPECT_EQ(state_of(src, time), "") << src;
+    }
+
+    // Not a time at all: stays a generic conversion error.
+    SQL_TIME_STRUCT time{};
+    EXPECT_EQ(state_of("12:34", time), "HY000");
+    EXPECT_EQ(state_of("abc", time), "HY000");
+}

@@ -262,6 +262,10 @@ bool isStreamParam(SQLSMALLINT param_io_type) noexcept;
 
 std::optional<SQL_TIMESTAMP_STRUCT> parse_datetime(const std::string & src);
 
+// Whether the text is a time like ClickHouse 'Time' gives it ([-]H+:MM:SS[.fraction]), but not a time of day:
+// it is negative or has 24 or more hours. SQL_TIME_STRUCT and SQL_TIMESTAMP_STRUCT cannot hold it.
+bool isTimeBeyondTimeOfDay(const std::string & src) noexcept;
+
 /// Helper structure that represents information about where and
 /// how to get or put values when reading or writing bound buffers.
 struct BindingInfo {
@@ -1153,6 +1157,8 @@ namespace value_manip {
                 dest.second = res->second;
                 return;
             }
+            if (isTimeBeyondTimeOfDay(src))
+                throw SqlException("Datetime field overflow: '" + src + "' is not a time of day", "22008");
             throw std::runtime_error("Cannot interpret '" + src + "' as TIME");
         }
     };
@@ -1167,6 +1173,8 @@ namespace value_manip {
                 normalize_date(dest);
                 return;
             }
+            if (isTimeBeyondTimeOfDay(src))
+                throw SqlException("Datetime field overflow: '" + src + "' is not a time of day", "22008");
             throw std::runtime_error("Cannot interpret '" + src + "' as TIMESTAMP");
         }
     };
