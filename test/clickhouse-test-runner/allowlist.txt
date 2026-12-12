@@ -10261,11 +10261,10 @@
 #   Reproduction:
 #     SELECT toDecimal128('18446744073709551616', 0); SQLGetData(SQL_ARD_TYPE = SQL_C_NUMERIC, 38, 0)
 #     -- "value is too big for internal representation"; expected: the value
-#   03024_total_rows_approx_is_set_for_system_zeros_and_generate_random fails only when the server
-#   sends rows before the TOO_MANY_ROWS error, and the rows of its random types hold a value of this
-#   group or of [float-subnormal]. It passes in most runs, so a pass is no proof of a fix. When this
-#   group is fixed first, move its line to [float-subnormal]. Enable it only after both are fixed
-#   and it passes the checks of AGENTS.md, "Tests that are left out for load".
+#   03024_total_rows_approx_is_set_for_system_zeros_and_generate_random reads rows of random types
+#   only when the server sends rows before the TOO_MANY_ROWS error, so it passes in most runs. It
+#   also needs the fix of [float-subnormal]. Enable it only when both groups are fixed and the shim
+#   reads SELECT * FROM generateRandom() LIMIT 1000 (-q) many times with no error.
 #   Issue: https://github.com/ClickHouse/clickhouse-odbc/issues/629
 #   Protocols: http
 #   Tests: 31
@@ -10386,6 +10385,8 @@
 #   Reproduction:
 #     SELECT toFloat64(5e-324); SQLGetData(SQL_C_DOUBLE)  -- Cannot interpret '5e-324' as double:
 #     stod; expected: 4.94e-324
+#   03024_total_rows_approx_is_set_for_system_zeros_and_generate_random (in [numeric-64bit]) also
+#   needs this fix: see the header of [numeric-64bit].
 #   Issue: not filed yet
 #   Protocols: http
 #   Tests: 6
