@@ -175,6 +175,8 @@ void Connection::connect(const std::string & connection_string) {
 
     resetConfiguration();
     setConfiguration(cs_fields, dsn_fields);
+    database_at_connect = database;
+    metadata_id_at_connect = getAttrAs<SQLUINTEGER>(SQL_ATTR_METADATA_ID, SQL_FALSE);
 
     LOG("Creating session with " << proto << "://" << server << ":" << port);
 
@@ -196,6 +198,11 @@ void Connection::connect(const std::string & connection_string) {
             throw;
         }
     }
+}
+
+void Connection::resetConnectionAttributes() {
+    database = database_at_connect;
+    setAttr(SQL_ATTR_METADATA_ID, metadata_id_at_connect);
 }
 
 void Connection::resetConfiguration() {
