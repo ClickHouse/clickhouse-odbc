@@ -6,7 +6,7 @@
 #   # <test>  # [<id>]                     known failure of group <id> (see the end of this
 #                                          file); it does not run
 #
-# Running: 9176 (backend odbcdriver2, protocol http).
+# Running: 9175 (backend odbcdriver2, protocol http).
 # Known failures: 1414 in 15 groups.
 
 00001_select_1
@@ -6013,7 +6013,6 @@
 04094_ast_formatting_keyword_function_names
 04094_asterisk_include_virtual_columns_memory
 04094_foreach_combinator_alignment
-04094_groupConcat_invalid_data_size
 04094_kql_conformance_pql
 04094_lazy_materialization_final
 04094_printf_trailing_percent
