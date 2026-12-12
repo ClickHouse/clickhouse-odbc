@@ -357,8 +357,8 @@ KNOWN_FAILURES=all test/clickhouse-test-runner/scripts/run-upstream-tests.sh --m
 ```
 
 When a fix makes the tests of a group pass, remove the `# ` at the start and
-the `# [<id>]` at the end of their lines. When all tests of a group pass,
-remove the group header.
+the `# [<id>]` at the end of their lines, unless the header of the group says
+otherwise. When all tests of a group pass, remove the group header.
 
 ### Grow the allowlist
 

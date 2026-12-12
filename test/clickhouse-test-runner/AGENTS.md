@@ -100,7 +100,7 @@ A test cannot pass through any client on the CI server when it needs one of thes
 - Tests that conflict with other tests of the set: a fixed table UUID, or server state that a test
   leaves behind (failpoints that a failed test did not disable, row policies). Such a test passes
   alone on a fresh server and fails in a full run. A failure message with "Injected failure"
-  comes from a failpoint of another test. On 26.10, an allocation that the server-level memory
+  comes from a failpoint of another test. On 26.10.4.207, an allocation that the server-level memory
   limit refuses sets the size of the columns cache to 0 for one to two seconds. In that time no
   read writes to the cache, so a test whose result depends on such writes (`system.columns_cache`,
   the profile events of the cache or of a read that writes to it) fails. The server log shows
@@ -180,7 +180,8 @@ in a pull request of its own, and make that pull request pass before it merges:
    and the server output, so many tests can fail at the same time with no change in the driver. To
    see whether the driver is the cause, run the same test through the real client
    (`run-with-real-client.sh`) on the same server.
-4. Run the known failures (`KNOWN_FAILURES=all`). Enable the tests that pass now.
+4. Run the known failures (`KNOWN_FAILURES=all`). Enable the tests that pass now, unless the
+   header of their group says otherwise.
 5. Fix the names of allowlisted tests that the run reports as not in the checkout (upstream
    renamed or removed them).
 6. Optionally, try the new tests of the release (see "Grow the allowlist" in the README).
