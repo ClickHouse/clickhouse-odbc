@@ -211,6 +211,34 @@ inline bool isMatchAnythingCatalogFnPatternArg(const std::string & pattern) {
     return (!pattern.empty() && pattern.find_first_not_of('%') == std::string::npos);
 }
 
+// Returns the URL with the password of its user info replaced by "******", for the log and for
+// error messages. The scheme and the authority are found as Poco::URI finds them: the scheme is
+// the text before the first ':', '/', '?' or '#' (when the URL does not start with '.'), and the
+// authority follows a "://" right after it and ends at the first '/', '?' or '#'. A leading "//"
+// also starts an authority here (Poco reads it as a path), and everything from the first ':' of the
+// authority to its last '@' is masked, which covers the password that Poco takes. A URL without
+// a password is returned unchanged.
+inline std::string maskUrlPassword(const std::string & url) {
+    const auto scheme_end = url.find_first_of(":/?#");
+    std::size_t authority_begin = 0;
+    if (!url.empty() && url[0] != '.' && scheme_end != std::string::npos && url.compare(scheme_end, 3, "://") == 0)
+        authority_begin = scheme_end + 3;
+    else if (url.compare(0, 2, "//") == 0)
+        authority_begin = 2;
+
+    const auto authority_end = std::min(url.find_first_of("/?#", authority_begin), url.size());
+
+    const auto at = url.rfind('@', authority_end);
+    if (at == std::string::npos || at < authority_begin || at >= authority_end)
+        return url;
+
+    const auto colon = url.find(':', authority_begin);
+    if (colon == std::string::npos || colon + 1 >= at)
+        return url;
+
+    return url.substr(0, colon + 1) + "******" + url.substr(at);
+}
+
 #define CASE_FALLTHROUGH(NAME) \
     case NAME:                 \
         if (!name)             \

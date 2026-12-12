@@ -15,6 +15,10 @@ class DescriptorRecord;
 class Descriptor;
 class Statement;
 
+// Returns the value of a configuration attribute in a form that is safe to write to the log or to
+// an error message: secrets are masked.
+std::string loggableValue(const std::string & key, const std::string & value);
+
 class Connection
     : public Child<Environment, Connection>
 {
