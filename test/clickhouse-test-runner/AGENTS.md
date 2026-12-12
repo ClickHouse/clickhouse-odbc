@@ -100,10 +100,11 @@ A test cannot pass through any client on the CI server when it needs one of thes
 - Tests that conflict with other tests of the set: a fixed table UUID, or server state that a test
   leaves behind (failpoints that a failed test did not disable, row policies). Such a test passes
   alone on a fresh server and fails in a full run. A failure message with "Injected failure"
-  comes from a failpoint of another test. An allocation that the server-level memory limit refuses
-  sets the size of the columns cache to 0 for one to two seconds, so a test that reads the state
-  of the cache (`system.columns_cache`, its profile events) fails when it runs in that time. The
-  server log shows `Resizing the columns cache from ... to 0.00 B` (trace level). For this reason,
+  comes from a failpoint of another test. On 26.10, an allocation that the server-level memory
+  limit refuses sets the size of the columns cache to 0 for one to two seconds. In that time no
+  read writes to the cache, so a test whose result depends on such writes (`system.columns_cache`,
+  the profile events of the cache or of a read that writes to it) fails. The server log shows
+  `Resizing the columns cache from ... to 0.00 B` (trace level). For this reason,
   `04094_groupConcat_invalid_data_size` is not listed.
 - The state of a new server. The system log tables (`system.query_log` and others) exist only
   after the first flush of the logs, so a test that reads them fails as one of the first tests of

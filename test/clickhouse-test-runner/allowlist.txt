@@ -10261,7 +10261,10 @@
 #   Reproduction:
 #     SELECT toDecimal128('18446744073709551616', 0); SQLGetData(SQL_ARD_TYPE = SQL_C_NUMERIC, 38, 0)
 #     -- "value is too big for internal representation"; expected: the value
-#   Issue: not filed yet
+#   03024_total_rows_approx_is_set_for_system_zeros_and_generate_random fails only when the server
+#   sends rows of random types before the TOO_MANY_ROWS error, and also for [float-subnormal]. It
+#   passes in most runs: enable it only after both groups pass and it passes many --test-runs.
+#   Issue: #629
 #   Protocols: http
 #   Tests: 31
 # 00700_decimal_arithm  # [numeric-64bit]
@@ -10280,7 +10283,7 @@
 # 02586_generate_random_structure  # [numeric-64bit]
 # 02709_generate_random_valid_decimals_and_bools  # [numeric-64bit]
 # 03011_definitive_guide_to_cast  # [numeric-64bit]
-# 03024_total_rows_approx_is_set_for_system_zeros_and_generate_random  # [numeric-64bit] also [float-subnormal]
+# 03024_total_rows_approx_is_set_for_system_zeros_and_generate_random  # [numeric-64bit]
 # 03594_json_extract_decimal_precision  # [numeric-64bit]
 # 04070_decimal_min_max_jit_signedness  # [numeric-64bit]
 # 04071_jit_decimal_aggregates  # [numeric-64bit]
