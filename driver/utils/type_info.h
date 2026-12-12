@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <concepts>
 #include <cstring>
@@ -2018,19 +2019,12 @@ namespace value_manip {
         using DestinationType = DataSourceType<DataSourceTypeId::Date>;
 
         static inline void convert(const SourceType & src, DestinationType & dest) {
-            std::tm tm = {};
+            // A Date has no time zone: the value is the number of days since 1970-01-01.
+            const std::chrono::year_month_day date{std::chrono::sys_days{std::chrono::days{src.value}}};
 
-            {
-                // TODO: convert time according to src.timezone
-
-                std::time_t time = src.value;
-                time = time * 24 * 60 * 60; // Now it's seconds since epoch.
-                toLocalTime(time, tm);
-            }
-
-            dest.value.year = 1900 + tm.tm_year;
-            dest.value.month = 1 + tm.tm_mon;
-            dest.value.day = tm.tm_mday;
+            dest.value.year = static_cast<int>(date.year());
+            dest.value.month = static_cast<unsigned>(date.month());
+            dest.value.day = static_cast<unsigned>(date.day());
         }
     };
 

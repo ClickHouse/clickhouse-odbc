@@ -273,7 +273,8 @@ work on the driver; CI does not run it, and the allowlist is for
 `Unable to read values of an unknown type`; `DateTime64` fractions read as
 `.000`, and a `DateTime64` before 1970 fails; `Date32`, `LowCardinality`,
 `Tuple`, `Map`, `Interval`, `Time` and `Decimal` fail. The driver also
-converts date and time values to the local time zone with this format.
+converts `DateTime` and `DateTime64` values to the local time zone with this
+format.
 
 ## How the program imitates clickhouse-client
 

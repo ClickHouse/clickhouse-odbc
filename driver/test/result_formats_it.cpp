@@ -452,7 +452,7 @@ protected:
         const auto & dsn = TestEnvironment::getInstance().getDSN();
         connect("DSN=" + dsn + ";HugeIntAsString=off;StringMaxLength=16777215");
 
-        // RowBinaryWithNamesAndTypes gives date and time values in the local time zone (README, `default_format`).
+        // RowBinaryWithNamesAndTypes gives DateTime and DateTime64 values in the local time zone (README, `default_format`).
         orig_local_tz = get_env_var("TZ");
         tz_changed = true;
         setEnvVar("TZ", "UTC");
@@ -601,8 +601,7 @@ TEST_P(ResultFormat, GetData) {
 
 #ifdef _win_
     // The driver has its own C runtime on Windows, so the TZ of the test does not reach it.
-    const bool date_or_time = (type_case.c_type == CType::Date || type_case.c_type == CType::Timestamp);
-    if (format == row_binary && date_or_time && !machine_local_time_is_utc)
+    if (format == row_binary && type_case.c_type == CType::Timestamp && !machine_local_time_is_utc)
         GTEST_SKIP() << "RowBinaryWithNamesAndTypes gives the local time, and the local time zone is not UTC";
 #endif
 

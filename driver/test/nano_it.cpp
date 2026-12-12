@@ -527,11 +527,10 @@ TEST_F(NanodbcTest, ReadsIntegerArithmetic) {
 }
 
 TEST_F(NanodbcTest, ReadsDateValues) {
-    // Only with ODBCDriver2. RowBinaryWithNamesAndTypes does not read Date32 yet (#515), and in a
-    // local time zone west of UTC, it reads a Date as the day before.
+    // Only with ODBCDriver2. RowBinaryWithNamesAndTypes does not read Date32 yet (#515).
     const auto format = resultFormat();
     if (format == "RowBinaryWithNamesAndTypes")
-        GTEST_SKIP() << "RowBinaryWithNamesAndTypes does not read Date32 (#515), and reads a Date as the day before west of UTC";
+        GTEST_SKIP() << "RowBinaryWithNamesAndTypes does not read Date32 (#515)";
     if (format != "ODBCDriver2")
         GTEST_SKIP() << "The result format is " << (format.empty() ? "unknown" : format);
 
