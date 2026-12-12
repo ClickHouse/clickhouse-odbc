@@ -126,6 +126,13 @@ Statement::HttpRequestData Statement::prepareHttpRequest()
                 value = "\\N";
             else {
                 readReadyDataTo(binding_info, value);
+
+                BoundTypeInfo type_info;
+                type_info.c_type = binding_info.c_type;
+                type_info.sql_type = binding_info.sql_type;
+                if (!isIntegerInRangeOfSQLType(type_info, value))
+                    throw SqlException("Numeric value out of range", "22003");
+
                 value = escapeParameterString(value);
             }
         }
