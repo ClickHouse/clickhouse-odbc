@@ -222,6 +222,9 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
 
     LOG("POST " << request.url << " body=" << prepared_query << " UA=" << connection.buildUserAgentString());
 
+    // True if the URL, or the URL of a redirect, has a `query` parameter (see hasQueryParameter).
+    bool url_has_query_parameter = hasQueryParameter(uri);
+
     // Failed requests are not retried here: once the request has been sent, the server may be
     // executing the query already, and sending it again could execute it twice. curl itself
     // re-sends a request only if a reused keep-alive connection turned out to be closed before
@@ -252,6 +255,9 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
             if (Poco::UTF8::icompare(location.getScheme(), scheme) != 0)
                 throw std::runtime_error("Redirect to a different scheme is not allowed: " + location.toString());
 
+            if (hasQueryParameter(location))
+                url_has_query_parameter = true;
+
             request.url = location.toString();
         }
     };
@@ -263,9 +269,9 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
     // expires: it uses the JWT until the server rejects it. The server adds the X-ClickHouse-Query-Id
     // header only after it has authenticated the request, so a rejected JWT gives an authentication
     // error without this header. Like clickhouse-connect (its pull request #1240), the driver then:
-    // - gets a new JWT and sends a read (see isReadOnlyQuery) again, once. The URL must not have a
-    //   `query` parameter (see hasQueryParameter): with SQL in the URL, a body that is a read can
-    //   be a part of a write;
+    // - gets a new JWT and sends a read (see isReadOnlyQuery) again, once. The URL, and the URL of
+    //   each redirect, must not have a `query` parameter (see hasQueryParameter): with SQL in the
+    //   URL, a body that is a read can be a part of a write;
     // - does not send any other request again, and reports the error. The next request gets a new
     //   JWT. A proxy can remove the header from an error that came after the query started, so the
     //   driver cannot be sure that a query that writes data did not run.
@@ -280,14 +286,14 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
         ClickHouseException::isAuthenticationFailure(response->getHeader(exception_code_header_name))
     ) {
         connection.oauth->invalidateJWT();
-        if (isReadOnlyQuery(prepared_query) && !hasQueryParameter(uri)) {
+        if (isReadOnlyQuery(prepared_query) && !url_has_query_parameter) {
             LOG("The server rejected the ClickHouse JWT, sending the read again with a new one. Received error: " << response->readAll(1 << 20));
             request.url = request_url;
             request.headers.front() = connection.buildAuthorizationHeader();
             send_request();
         }
         else {
-            LOG("The server rejected the ClickHouse JWT. The request is not a read, or its URL has a query parameter, so the driver does not send it again. The next request gets a new JWT.");
+            LOG("The server rejected the ClickHouse JWT. The request is not a read, or its URL or the URL of a redirect has a query parameter, so the driver does not send it again. The next request gets a new JWT.");
         }
     }
 

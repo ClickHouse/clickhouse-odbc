@@ -1134,6 +1134,47 @@ TEST_F(NetworkingOAuthTest, ReadIsNotSentAgainIfTheUrlHasAQueryParameter)
 }
 
 /**
+ * The same as ReadIsNotSentAgainIfTheUrlHasAQueryParameter, but the URL of the DSN has no `query`
+ * parameter, and a redirect sends the request to a URL that has one. The driver does not send the
+ * request again if any URL that it sent the request to has a `query` parameter.
+ */
+TEST_F(NetworkingOAuthTest, ReadIsNotSentAgainIfARedirectUrlHasAQueryParameter)
+{
+    const auto origin = "http://127.0.0.1:" + std::to_string(server.port());
+    const std::vector<std::vector<std::string>> redirect_chains = {
+        {"/?query=INSERT%20INTO%20src"},
+        {"/elsewhere", origin + "/?database=default&QUERY=INSERT%20INTO%20src"},
+        {"/?query=INSERT%20INTO%20src", "/elsewhere"},
+    };
+    for (const auto & locations : redirect_chains) {
+        SCOPED_TRACE(locations.front());
+        token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
+        token_exchange.pushResponse(makeTokenExchangeResponse("jwt-2"));
+        for (const auto & location : locations) {
+            const std::string redirect = "HTTP/1.1 307 Temporary Redirect\r\nLocation: " + location + "\r\nContent-Length: 0\r\n\r\n";
+            server.pushResponse({redirect.begin(), redirect.end()});
+        }
+        server.pushResponse(makeExpiredJwtResponse());
+        const auto exchanges_before = token_exchange.requests().size();
+        connectWithOAuth("OAuthAccessToken=access-1;");
+        const auto requests_before = server.requests().size();
+
+        auto query = fromUTF8<PTChar>("SELECT 1");
+        const auto diag = diagnosticsOf([&] {
+            ODBC_CALL_ON_STMT_THROW(stmt, SQLExecDirect(stmt, ptcharCast(query.data()), SQL_NTS));
+        });
+        EXPECT_TRUE(diag.starts_with("1:[28000][1]HTTP status code: 403")) << diag;
+        const auto requests = server.requests();
+        ASSERT_EQ(requests.size(), requests_before + locations.size() + 1);
+        const auto & last_location = locations.back();
+        const auto last_path = last_location.starts_with(origin) ? last_location.substr(origin.size()) : last_location;
+        EXPECT_TRUE(requests.back().headers.starts_with("POST " + last_path + " HTTP/1.1\r\n")) << requests.back().headers;
+        EXPECT_EQ(requests.back().body, "SELECT 1");
+        EXPECT_EQ(token_exchange.requests().size(), exchanges_before + 1);
+    }
+}
+
+/**
  * The catalog functions send a SELECT, so the driver sends them again after a rejected JWT.
  */
 TEST_F(NetworkingOAuthTest, CatalogFunctionIsSentAgainAfterARejectedJwt)
