@@ -229,7 +229,8 @@
 /* #undef HAVE_SHMGET */
 
 /* Define to 1 if you have the `snprintf' function. */
-/* #undef HAVE_SNPRINTF */
+/* Set by hand: the configure of unixODBC 2.3.14 sets it on Linux and macOS. */
+#define HAVE_SNPRINTF 1
 
 /* Define to 1 if you have the `socket' function. */
 #define HAVE_SOCKET 1
