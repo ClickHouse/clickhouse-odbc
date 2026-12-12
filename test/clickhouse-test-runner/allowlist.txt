@@ -6,8 +6,8 @@
 #   # <test>  # [<id>]                     known failure of group <id> (see the end of this
 #                                          file); it does not run
 #
-# Running: 9176 (backend odbcdriver2, protocol http).
-# Known failures: 1414 in 15 groups.
+# Running: 9181 (backend odbcdriver2, protocol http).
+# Known failures: 1409 in 14 groups.
 
 00001_select_1
 00002_system_numbers
