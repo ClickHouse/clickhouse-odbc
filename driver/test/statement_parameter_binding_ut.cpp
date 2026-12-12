@@ -354,6 +354,10 @@ TEST_P(StatementParameterMarkersTest, Replace) {
     const auto & [query, expected_query, expected_count] = GetParam();
     prepare(query);
 
+    SQLSMALLINT param_count = -1;
+    ASSERT_TRUE(SQL_SUCCEEDED(impl::NumParams(&statement, &param_count)));
+    EXPECT_EQ(param_count, static_cast<SQLSMALLINT>(expected_count));
+
     auto [final_query, params] = execute();
     EXPECT_EQ(final_query, expected_query);
     EXPECT_EQ(params.size(), expected_count);
@@ -382,6 +386,13 @@ INSTANTIATE_TEST_SUITE_P(QuotedTextAndComments, StatementParameterMarkersTest,
         { "SELECT 1 AS \xE2\x80\x9C" "a?b\xE2\x80\x9D", "SELECT 1 AS \xE2\x80\x9C" "a?b\xE2\x80\x9D", 0 },
         { "SELECT `a, ?", "SELECT `a, ?", 0 },
         { "SELECT 1 /* a, ?", "SELECT 1 /* a, ?", 0 },
+        { "SELECT `a``?b`, `c\\`?d`, ?", "SELECT `a``?b`, `c\\`?d`, " P1, 1 },
+        { "#!/usr/bin/clickhouse ?\nSELECT ?", "#!/usr/bin/clickhouse ?\nSELECT " P1, 1 },
+        { "SELECT 1 # a?\n, ?", "SELECT 1 # a?\n, " P1, 1 },
+        { "SELECT 1 // a?\n, ?", "SELECT 1 // a?\n, " P1, 1 },
+        { "SELECT $tag$ a $$ ? @p $tag$, ?", "SELECT $tag$ a $$ ? @p $tag$, " P1, 1 },
+        { "SELECT $$a?$$, ?, @p", "SELECT $$a?$$, " P1 ", {p:Nullable(Nothing)}", 2 },
+        { "SELECT x'3F', b'00111111', ?", "SELECT x'3F', b'00111111', " P1, 1 },
     }));
 
 INSTANTIATE_TEST_SUITE_P(Markers, StatementParameterMarkersTest,
@@ -393,12 +404,26 @@ INSTANTIATE_TEST_SUITE_P(Markers, StatementParameterMarkersTest,
         { R"(SELECT \?)", R"(SELECT \?)", 0 },
         { R"(SELECT \\?)", R"(SELECT \\)" P1, 1 },
         { "SELECT 'a?", "SELECT 'a?", 0 },
+        // A character that the lexer does not know (here non-ASCII text) does not stop the scan.
+        { "SELECT \xC3\xA9 ?", "SELECT \xC3\xA9 " P1, 1 },
+        // A name ends at the first character that is not a letter, a digit or '_'.
+        { "SELECT @a$b", "SELECT {a:Nullable(Nothing)}$b", 1 },
+        // A backslash escapes one character: the second '@' of "@@" starts a marker.
+        { R"(SELECT \@@p)", R"(SELECT \@{p:Nullable(Nothing)})", 1 },
+        { R"(SELECT \@p)", R"(SELECT \@p)", 0 },
     }));
 
 #undef P1
 #undef P2
 
 TEST_F(StatementBindingTest, AtSignWithoutName) {
-    EXPECT_THROW(prepare("SELECT @ 1"), SqlException);
-    EXPECT_THROW(prepare("SELECT @@version"), SqlException);
+    for (const std::string query : { "SELECT @ 1", "SELECT @", "SELECT @ + 1", "SELECT @123", "SELECT @1abc" }) {
+        try {
+            prepare(query);
+            ADD_FAILURE() << "no exception for: " << query;
+        }
+        catch (const SqlException & ex) {
+            EXPECT_EQ(ex.getSQLState(), "42000") << query;
+        }
+    }
 }

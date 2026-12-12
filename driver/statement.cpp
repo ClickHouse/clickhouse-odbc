@@ -312,13 +312,20 @@ void Statement::extractParametersinfo() {
         const bool is_backslash = (token.type == DB::TokenType::Error && token.size() == 1 && *token.begin == '\\');
         escaped_token_begin = (is_backslash && !escaped ? token.end : nullptr);
 
-        if (escaped)
-            continue;
-
         ParamInfo param_info;
-        const std::size_t i = token.begin - query_begin;
+        std::size_t i = token.begin - query_begin;
+        auto type = token.type;
 
-        if (token.type == DB::TokenType::At || token.type == DB::TokenType::DoubleAt) {
+        if (escaped) {
+            // A backslash escapes the token after it. In an escaped "@@", only the first '@' is escaped:
+            // the second one can start an @name, as in the scan before the lexer.
+            if (type != DB::TokenType::DoubleAt)
+                continue;
+            ++i;
+            type = DB::TokenType::At;
+        }
+
+        if (type == DB::TokenType::At || type == DB::TokenType::DoubleAt) {
             param_info.name = '@';
             for (std::size_t j = i + 1; j < query.size(); ++j) {
                 const auto jcurr = static_cast<unsigned char>(query[j]);
@@ -337,7 +344,7 @@ void Statement::extractParametersinfo() {
             if (param_info.name.size() == 1)
                 throw SqlException("Syntax error or access violation", "42000");
         }
-        else if (token.type != DB::TokenType::QuestionMark) {
+        else if (type != DB::TokenType::QuestionMark) {
             continue;
         }
 
