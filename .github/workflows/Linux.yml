@@ -32,7 +32,17 @@ defaults:
     working-directory: run
 
 jobs:
+  versions:
+    uses: ./.github/workflows/clickhouse-versions.yml
+    with:
+      main: newest
+      # Each other version runs this build configuration only, so that the server version does not
+      # multiply the build matrix. `head` is the nightly build of master.
+      extra_jobs: '[{"os": "ubuntu-22.04", "odbc_provider": "UnixODBC", "compiler": "Clang", "build_type": "Debug", "architecture": "x86_64"}]'
+      extra_tags: '["head-alpine"]'
+
   build_and_test:
+    needs: versions
 
     env:
       CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
@@ -55,41 +65,11 @@ jobs:
         compiler: [Clang, GCC]
         build_type: [Debug, Release]
         architecture: [x86_64]
-        # The supported ClickHouse server versions. The build configurations above run with the newest
-        # release. Each other version runs with one build configuration only, so that the server
-        # version does not multiply the build matrix.
-        clickhouse_version: ['26.11-alpine']
-        include:
-          - os: ubuntu-22.04
-            odbc_provider: UnixODBC
-            compiler: Clang
-            build_type: Debug
-            architecture: x86_64
-            clickhouse_version: '26.10-alpine'
-          - os: ubuntu-22.04
-            odbc_provider: UnixODBC
-            compiler: Clang
-            build_type: Debug
-            architecture: x86_64
-            clickhouse_version: '26.9-alpine'
-          - os: ubuntu-22.04
-            odbc_provider: UnixODBC
-            compiler: Clang
-            build_type: Debug
-            architecture: x86_64
-            clickhouse_version: '26.8-alpine'  # LTS
-          - os: ubuntu-22.04
-            odbc_provider: UnixODBC
-            compiler: Clang
-            build_type: Debug
-            architecture: x86_64
-            clickhouse_version: '26.3-alpine'  # LTS
-          - os: ubuntu-22.04
-            odbc_provider: UnixODBC
-            compiler: Clang
-            build_type: Debug
-            architecture: x86_64
-            clickhouse_version: 'head-alpine'  # nightly build of master
+        # The ClickHouse server versions (.github/clickhouse-versions.json): the build configurations
+        # above run with the newest supported release; the default version, the other supported
+        # releases and `head` each run one build configuration (the `versions` job).
+        clickhouse_version: ${{ fromJSON(needs.versions.outputs.main) }}
+        include: ${{ fromJSON(needs.versions.outputs.include) }}
         # exclude:
         #   - os: ubuntu-18.04
         #     compiler: Clang

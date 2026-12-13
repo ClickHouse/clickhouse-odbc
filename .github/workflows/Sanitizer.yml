@@ -22,7 +22,20 @@ defaults:
     working-directory: run
 
 jobs:
+  versions:
+    uses: ./.github/workflows/clickhouse-versions.yml
+    with:
+      main: default
+      # Each supported version runs ASan and UBSan only. Valgrind runs with the default version only:
+      # it takes about three times as long.
+      extra_jobs: '[{"os": "ubuntu-24.04", "build_type": "RelWithDebInfo", "checker": "address"}, {"os": "ubuntu-24.04", "build_type": "RelWithDebInfo", "checker": "undefined"}]'
+
   build_and_test:
+    needs: versions
+
+    env:
+      # The server image tag that test/docker-compose.yml starts.
+      CLICKHOUSE_VERSION: ${{ matrix.clickhouse_version }}
 
     strategy:
       fail-fast: false
@@ -35,6 +48,10 @@ jobs:
         # memory reads are covered by Valgrind's Memcheck instead, which needs no
         # instrumentation and runs against a regular build.
         checker: [address, undefined, valgrind]
+        # The ClickHouse server versions (.github/clickhouse-versions.json): the checkers above run
+        # with the default version; each supported version runs ASan and UBSan (the `versions` job).
+        clickhouse_version: ${{ fromJSON(needs.versions.outputs.main) }}
+        include: ${{ fromJSON(needs.versions.outputs.include) }}
 
     runs-on: ${{ matrix.os }}
 
@@ -104,6 +121,21 @@ jobs:
           source/test/docker-compose.yml
           source/test/docker-compose.tls.yml
         down-flags: --volumes
+
+    - name: Check ClickHouse version
+      timeout-minutes: 5
+      run: |
+        # Wait for the server. Each attempt has a time limit, so that a request with no reply is retried.
+        curl -sS --fail --retry 30 --retry-delay 2 --retry-all-errors --max-time 10 -o /dev/null \
+          'http://localhost:8123/ping'
+        # One request with no retry: a retry would append its reply to the part of a reply that failed.
+        version=$(curl -sS --fail --max-time 10 'http://localhost:8123/?query=SELECT%20version()')
+        echo "ClickHouse $version (image tag $CLICKHOUSE_VERSION)"
+        expected=${CLICKHOUSE_VERSION%-alpine}
+        if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9.]+$ || ( $version != "$expected" && $version != "$expected".* ) ]]; then
+          echo "::error::The server is ClickHouse '$version', not $expected"
+          exit 1
+        fi
 
     - name: Prepare ODBC ini configs
       run: |
