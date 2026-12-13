@@ -2,6 +2,9 @@ services:
     clickhouse:
         image: 'docker.io/clickhouse/clickhouse-server:${CLICKHOUSE_VERSION-25.6-alpine}'
         container_name: 'clickhouse-odbc-clickhouse-server'
+        # The server runs with the default configuration of the image. With CLICKHOUSE_SKIP_USER_SETUP,
+        # the entrypoint keeps the user `default` of the image's users.xml (no password, access from all
+        # networks, access management), so that the tests on the host can connect and create users.
         environment:
             CLICKHOUSE_SKIP_USER_SETUP: 1
         ports:
@@ -11,9 +14,6 @@ services:
             nofile:
                 soft: 262144
                 hard: 262144
-        volumes:
-            - './docker-compose/config.xml:/etc/clickhouse-server/config.xml:z'
-            - './docker-compose/users.xml:/etc/clickhouse-server/users.xml:z'
         networks:
             - clickhouse-odbc
 
