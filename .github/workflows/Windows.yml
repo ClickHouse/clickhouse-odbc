@@ -19,7 +19,16 @@ defaults:
     working-directory: run
 
 jobs:
+  versions:
+    uses: ./.github/workflows/clickhouse-versions.yml
+    with:
+      main: default
+      # Each supported version runs x64 Debug only: it runs the Python and TLS tests, and no Cloud
+      # tests (the Cloud server does not change with the matrix).
+      extra_jobs: '[{"os": "windows-2025", "odbc_provider": "MDAC", "build_type": "Debug", "architecture": "x64", "wsl_distribution": "Ubuntu-24.04"}]'
+
   build_and_test:
+    needs: versions
 
     env:
       CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
@@ -36,6 +45,11 @@ jobs:
         build_type: [Debug, Release]
         architecture: [x86, x64]
         wsl_distribution: [Ubuntu-24.04]
+        # The ClickHouse server versions (.github/clickhouse-versions.json): the build configurations
+        # above run with the default version; each supported version runs one build configuration
+        # (the `versions` job).
+        clickhouse_version: ${{ fromJSON(needs.versions.outputs.main) }}
+        include: ${{ fromJSON(needs.versions.outputs.include) }}
 
     runs-on: ${{ matrix.os }}
 
@@ -116,6 +130,9 @@ jobs:
         dir ${{ github.workspace }}/build
 
     - name: Upload build artifacts
+      # The server version does not change the build: only the jobs of the main version upload, so that
+      # each artifact name is in the run once.
+      if: ${{ matrix.clickhouse_version == fromJSON(needs.versions.outputs.main)[0] }}
       uses: actions/upload-artifact@v4
       with:
           name: clickhouse-odbc-windows-${{ matrix.architecture }}-${{ matrix.build_type }}
@@ -284,6 +301,8 @@ jobs:
       shell: wsl-bash {0}
       run: |
         echo "Starting ClickHouse container"
+        # The server image tag that docker-compose.yml starts. WSL gets only the variables that WSLENV names.
+        export CLICKHOUSE_VERSION='${{ matrix.clickhouse_version }}'
         cd $(wslpath -u "${{ github.workspace }}/source/test/")
         compose_files=(-f docker-compose.yml)
         if [[ "${{ matrix.architecture }}" == x64 ]]; then
@@ -296,8 +315,14 @@ jobs:
         timeout 60s bash -c \
             'until curl -s -o /dev/null -w "%{http_code}" http://localhost:8123 | grep -q "200"; do sleep 2; done'
 
-        echo "Checking ClickHouse version"
-        curl -s http://localhost:8123/?query=SELECT%20VERSION%28%29
+        # One request with no retry: a retry would append its reply to the part of a reply that failed.
+        version=$(curl -sS --fail --max-time 10 'http://localhost:8123/?query=SELECT%20version()')
+        echo "ClickHouse $version (image tag $CLICKHOUSE_VERSION)"
+        expected=${CLICKHOUSE_VERSION%-alpine}
+        if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9.]+$ || ( $version != "$expected" && $version != "$expected".* ) ]]; then
+          echo "::error::The server is ClickHouse '$version', not $expected"
+          exit 1
+        fi
 
     - name: Ping ClickHouse Server from Windows
       run: |
