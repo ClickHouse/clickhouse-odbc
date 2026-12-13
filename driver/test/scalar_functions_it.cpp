@@ -1026,7 +1026,8 @@ TEST_F(ScalarFunctionsTest, CONVERT) {
     ASSERT_EQ(query<SQL_DATE_STRUCT>("SELECT {fn CONVERT('2024-03-15', SQL_DATE)}"),
         (SQL_DATE_STRUCT{.year = 2024, .month = 3, .day = 15}));
 
-    ASSERT_EQ(query<SQL_TIME_STRUCT>("SELECT {fn CONVERT('14:30:45', SQL_TIME)}"),
+    // SQL_TIME converts to Time. Servers before 25.12 need enable_time_time64_type for it.
+    ASSERT_EQ(query<SQL_TIME_STRUCT>("SELECT {fn CONVERT('14:30:45', SQL_TIME)} SETTINGS enable_time_time64_type = 1"),
        (SQL_TIME_STRUCT{.hour = 14, .minute = 30, .second = 45}));
 
     ASSERT_EQ(query<SQL_TIMESTAMP_STRUCT>("SELECT {fn CONVERT('2024-03-15 14:30:45', SQL_TIMESTAMP)}"),
@@ -1036,7 +1037,7 @@ TEST_F(ScalarFunctionsTest, CONVERT) {
     ASSERT_EQ(query<SQL_DATE_STRUCT>("SELECT {fn CONVERT({ts '2024-03-15 14:30:45'}, SQL_DATE)}"),
         (SQL_DATE_STRUCT{.year = 2024, .month = 3, .day = 15}));
 
-    ASSERT_EQ(query<SQL_TIME_STRUCT>("SELECT {fn CONVERT({ts '2024-03-15 14:30:45'}, SQL_TIME)}"),
+    ASSERT_EQ(query<SQL_TIME_STRUCT>("SELECT {fn CONVERT({ts '2024-03-15 14:30:45'}, SQL_TIME)} SETTINGS enable_time_time64_type = 1"),
        (SQL_TIME_STRUCT{.hour = 14, .minute = 30, .second = 45}));
 
     ASSERT_EQ(query<SQLINTEGER>("SELECT {fn CONVERT(?, SQL_INTEGER)}", "456"), 456);

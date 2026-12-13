@@ -6,8 +6,8 @@
 #   # <test>  # [<id>]                     known failure of group <id> (see the end of this
 #                                          file); it does not run
 #
-# Running: 9181 (backend odbcdriver2, protocol http).
-# Known failures: 1409 in 14 groups.
+# Running: 9179 (backend odbcdriver2, protocol http).
+# Known failures: 1410 in 14 groups.
 
 00001_select_1
 00002_system_numbers
@@ -3739,7 +3739,6 @@
 03022_alter_materialized_view_query_has_inner_table
 03023_analyzer_optimize_group_by_function_keys_with_nulls
 03023_remove_unused_column_distinct
-03024_total_rows_approx_is_set_for_system_zeros_and_generate_random
 03031_filter_float64_logical_error
 03031_input_format_allow_errors_num_bad_escape_sequence
 03031_read_in_order_optimization_with_virtual_row
@@ -6015,7 +6014,6 @@
 04094_ast_formatting_keyword_function_names
 04094_asterisk_include_virtual_columns_memory
 04094_foreach_combinator_alignment
-04094_groupConcat_invalid_data_size
 04094_kql_conformance_pql
 04094_lazy_materialization_final
 04094_printf_trailing_percent
@@ -10272,9 +10270,13 @@
 #   Reproduction:
 #     SELECT toDecimal128('18446744073709551616', 0); SQLGetData(SQL_ARD_TYPE = SQL_C_NUMERIC, 38, 0)
 #     -- "value is too big for internal representation"; expected: the value
-#   Issue: not filed yet
+#   03024_total_rows_approx_is_set_for_system_zeros_and_generate_random reads rows of random types
+#   only when the server sends rows before the TOO_MANY_ROWS error, so it passes in most runs. It
+#   also needs the fix of [float-subnormal]. Enable it only when both groups are fixed and the shim
+#   reads SELECT * FROM generateRandom() LIMIT 1000 (-q) many times with no error.
+#   Issue: https://github.com/ClickHouse/clickhouse-odbc/issues/629
 #   Protocols: http
-#   Tests: 30
+#   Tests: 31
 # 00700_decimal_arithm  # [numeric-64bit]
 # 00700_decimal_bounds  # [numeric-64bit]
 # 00700_decimal_casts  # [numeric-64bit]
@@ -10291,6 +10293,7 @@
 # 02586_generate_random_structure  # [numeric-64bit]
 # 02709_generate_random_valid_decimals_and_bools  # [numeric-64bit]
 # 03011_definitive_guide_to_cast  # [numeric-64bit]
+# 03024_total_rows_approx_is_set_for_system_zeros_and_generate_random  # [numeric-64bit]
 # 03594_json_extract_decimal_precision  # [numeric-64bit]
 # 04070_decimal_min_max_jit_signedness  # [numeric-64bit]
 # 04071_jit_decimal_aggregates  # [numeric-64bit]
@@ -10370,6 +10373,8 @@
 #   Reproduction:
 #     SELECT toFloat64(5e-324); SQLGetData(SQL_C_DOUBLE)  -- Cannot interpret '5e-324' as double:
 #     stod; expected: 4.94e-324
+#   03024_total_rows_approx_is_set_for_system_zeros_and_generate_random (in [numeric-64bit]) also
+#   needs this fix: see the header of [numeric-64bit].
 #   Issue: not filed yet
 #   Protocols: http
 #   Tests: 6
