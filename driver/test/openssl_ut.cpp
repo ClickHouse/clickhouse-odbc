@@ -324,6 +324,26 @@ protected:
         ASSERT_TRUE(makeCertificate(key, certificate)) << openSSLErrors();
     }
 
+    // A TLS 1.3 handshake of a client with the built-in default groups of the bundled OpenSSL and a server that offers
+    // only server_group must negotiate server_group. The driver offers the same groups: curl sets groups only for
+    // CURLOPT_SSL_EC_CURVES, and the driver does not set that option. A Groups (or Curves) line in the system_default
+    // section of the OpenSSL configuration (/etc/ssl/openssl.cnf, or OPENSSL_CONF) replaces them, for the driver too.
+    // That is a choice of the host, so the client here selects the built-in list by name: "DEFAULT" and a new SSL_CTX
+    // both take TLS_DEFAULT_GROUP_LIST of contrib/openssl/ssl/t1_lib.c.
+    void expectNegotiatedGroup(const char * server_group) {
+        Connection connection;
+        ASSERT_TRUE(connect(connection, TLS1_3_VERSION, certificate.get(), key.get(), host_name)) << openSSLErrors();
+        ASSERT_TRUE(SSL_set1_groups_list(connection.server.get(), server_group))
+            << "the bundled OpenSSL does not have the group " << server_group << openSSLErrors();
+        ASSERT_TRUE(SSL_set1_groups_list(connection.client.get(), "DEFAULT"))
+            << "the bundled OpenSSL does not know the group list DEFAULT, which is new in OpenSSL 3.5" << openSSLErrors();
+        ASSERT_TRUE(handshake(connection.client.get(), connection.server.get()))
+            << "the default groups of the client do not include " << server_group << openSSLErrors();
+        // OpenSSL compares group names without case, and reports X25519 as "x25519".
+        EXPECT_STRCASEEQ(SSL_get0_group_name(connection.client.get()), server_group);
+        EXPECT_STRCASEEQ(SSL_get0_group_name(connection.server.get()), server_group);
+    }
+
     KeyPtr key;
     CertificatePtr certificate;
 };
@@ -347,6 +367,20 @@ TEST_P(BundledOpenSSLHandshake, RefusesACertificateOfAnotherHost) {
     EXPECT_FALSE(handshake(connection.client.get(), connection.server.get()));
     EXPECT_EQ(SSL_get_verify_result(connection.client.get()), X509_V_ERR_HOSTNAME_MISMATCH);
     ERR_clear_error();
+}
+
+TEST_P(BundledOpenSSLHandshake, NegotiatesTheHybridPostQuantumGroupByDefault) {
+    // X25519MLKEM768 (ML-KEM-768 with X25519) is new in OpenSSL 3.5, which also puts it first in the default groups.
+    if (GetParam() != TLS1_3_VERSION)
+        GTEST_SKIP() << "TLS 1.2 has no hybrid groups";
+    expectNegotiatedGroup("X25519MLKEM768");
+}
+
+TEST_P(BundledOpenSSLHandshake, FallsBackToX25519) {
+    // A server without the hybrid groups. X25519 is in the default key shares of the client, next to X25519MLKEM768.
+    if (GetParam() != TLS1_3_VERSION)
+        GTEST_SKIP() << "the fallback from the hybrid groups is a case of TLS 1.3 only";
+    expectNegotiatedGroup("X25519");
 }
 
 INSTANTIATE_TEST_SUITE_P(TLSVersions,
