@@ -148,6 +148,37 @@ Driver={ClickHouse ODBC Driver (Unicode)};Url=http://localhost:8123/;Username=de
 Driver={ClickHouse ODBC Driver (Unicode)};Url=https://you-instance-url.gcp.clickhouse.cloud:8443/;Username=default;Password=your-password
 ```
 
+## Post-quantum TLS {#post-quantum-tls}
+
+The driver has no setting for the TLS key exchange. Its TLS library sets the key exchange groups that the driver offers,
+and the server selects one of them. A post-quantum key exchange is possible only for HTTPS connections, with TLS 1.3.
+With their default configuration, ClickHouse 25.11 and later, and the 25.8 LTS release from 25.8.23, select the hybrid
+group `X25519MLKEM768` when the client offers it. If a proxy or a load balancer terminates TLS, the driver negotiates
+the group with that component, not with ClickHouse. For the server side, and for how to check what a server endpoint
+negotiates, see
+[Does ClickHouse use post-quantum cryptography?](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography).
+
+- **Linux:** The driver includes its own OpenSSL, linked statically, so the OpenSSL version of the system does not
+  matter. From version 1.6.0, this is OpenSSL 3.5. Earlier versions include an older OpenSSL with no post-quantum
+  groups. If the `OPENSSL_CONF` environment variable is set, the driver reads the OpenSSL configuration file that it
+  names. If not, the driver reads `/etc/ssl/openssl.cnf`. If that file has no `Groups` setting, the driver offers
+  `X25519MLKEM768` first. With a server that does not support `X25519MLKEM768`, it uses a classical group. A `Groups`
+  setting replaces the groups that the driver offers. The file of a Linux distribution can set it: for example, on
+  Rocky Linux 9.9 the default crypto policy sets only classical groups. To connect only with `X25519MLKEM768`, set
+  `OPENSSL_CONF` to the file in
+  [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it).
+  `OPENSSL_CONF` also applies to the other OpenSSL libraries in the application, not only to the driver.
+- **macOS:** The driver uses the same bundled OpenSSL as on Linux, not the TLS stack of macOS. The text for Linux
+  applies.
+- **Windows:** The driver uses the TLS stack of Windows (Schannel), so the configuration of Windows sets the groups.
+  Schannel supports hybrid groups only from the Windows 11 and Windows Server 2025 Insider Preview builds that
+  Microsoft lists. The Windows name of `X25519MLKEM768` is `x25519_mlkem768`. The hybrid groups work with TLS 1.3 only,
+  and they are off by default. The administrator of the machine turns them on with Group Policy or with the TLS
+  PowerShell cmdlets. See
+  [TLS supported groups in Windows](https://learn.microsoft.com/windows/win32/secauthn/tls-supported-groups-in-windows-11-24h2-and-later).
+  Keep the classical groups in the list. Windows uses only the groups in the list, and a server without the hybrid
+  group needs a classical group.
+
 ## Microsoft Power BI Integration {#powerbi-integration}
 
 You can use the ODBC driver to connect Microsoft Power BI to a ClickHouse server. Power BI provides two connection
