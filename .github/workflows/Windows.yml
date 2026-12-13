@@ -130,6 +130,9 @@ jobs:
         dir ${{ github.workspace }}/build
 
     - name: Upload build artifacts
+      # The server version does not change the build: only the jobs of the main version upload, so that
+      # each artifact name is in the run once.
+      if: ${{ matrix.clickhouse_version == fromJSON(needs.versions.outputs.main)[0] }}
       uses: actions/upload-artifact@v4
       with:
           name: clickhouse-odbc-windows-${{ matrix.architecture }}-${{ matrix.build_type }}
