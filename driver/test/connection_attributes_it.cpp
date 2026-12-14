@@ -211,8 +211,8 @@ INSTANTIATE_TEST_SUITE_P(ConnectionAttributes, MetadataIdTest,
  *    On a pool hit, unixODBC does not send the pre-connect attributes of the next user to the driver (it gives the
  *    handle those of the pooled connection), so a reset to the defaults would lose them for an application that sets
  *    them before each connect. The Windows Driver Manager sets the pre-connect attributes of the next user itself.
- * 5. With the connection pooling of the Driver Manager (CH_ODBC_TEST_CONNECTION_POOLING), the Driver Manager sets the
- *    attribute itself: the next user of a pooled connection gets the attributes of the connect.
+ * 5. With the connection pooling of the Driver Manager (CH_ODBC_TEST_CONNECTION_POOLING), a test checks that the next
+ *    user of a pooled connection gets the attributes of the connect.
  **********************************************************************************************************************/
 class ResetConnectionTest
     : public ConnectionAttributesTest
@@ -373,6 +373,11 @@ TEST_F(ResetConnectionTest, PooledConnectionHasTheAttributesOfTheConnect)
     // the connection of the first user, and this connection can get its memory: then the checks below fail.
     SQLHDBC other_dbc = nullptr;
     ODBC_CALL_ON_ENV_THROW(henv, SQLAllocHandle(SQL_HANDLE_DBC, henv, &other_dbc));
+    auto free_dbc = [](SQLHDBC dbc) {
+        SQLDisconnect(dbc);
+        SQLFreeHandle(SQL_HANDLE_DBC, dbc);
+    };
+    const auto other_dbc_cleanup = std::unique_ptr<void, decltype(free_dbc)>(other_dbc, free_dbc);
     auto other_connection_string = fromUTF8<PTChar>("DSN=" + dsn + ";ClientName=PooledConnectionTestOther");
     ODBC_CALL_ON_DBC_THROW(other_dbc, SQLDriverConnect(other_dbc, NULL, ptcharCast(other_connection_string.data()),
         SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT));
@@ -383,9 +388,6 @@ TEST_F(ResetConnectionTest, PooledConnectionHasTheAttributesOfTheConnect)
     EXPECT_EQ(driverConnection(hdbc), first_driver_dbc) << "The Driver Manager did not give the pooled connection";
     EXPECT_EQ(getUIntegerAttr(SQL_ATTR_METADATA_ID), static_cast<SQLUINTEGER>(SQL_FALSE));
     EXPECT_EQ(getCurrentCatalog(length), connect_catalog);
-
-    SQLDisconnect(other_dbc);
-    SQLFreeHandle(SQL_HANDLE_DBC, other_dbc);
 }
 
 #endif

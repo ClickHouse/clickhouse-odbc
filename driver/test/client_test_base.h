@@ -123,10 +123,10 @@ protected:
         }
     }
 
-    // With connection pooling, the tests are an ODBC 3.80 application: when a connection goes back to the pool, unixODBC
-    // sends SQL_ATTR_RESET_CONNECTION to the driver only if an ODBC 3.80 environment opened the connection. Without the
-    // reset, the attributes that a test sets (for example SQL_ATTR_CURRENT_CATALOG) stay on the connection for the next
-    // test.
+    // With connection pooling, this fixture is an ODBC 3.80 application: when a connection goes back to the pool,
+    // unixODBC sends SQL_ATTR_RESET_CONNECTION to the driver only if an ODBC 3.80 environment opened the connection.
+    // Without the reset, the attributes that a test sets (for example SQL_ATTR_CURRENT_CATALOG) stay on the connection
+    // for the next test.
     static SQLINTEGER odbcVersion()
     {
 #if defined(SQL_OV_ODBC3_80)

@@ -400,12 +400,13 @@ jobs:
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
     # The Cloud tests of the ANSI driver run with the connection pooling of unixODBC; the local tests run without it, so
-    # that each test connects. CH_ODBC_TEST_CONNECTION_POOLING makes the tests an ODBC 3.80 application: when a
-    # connection goes back to the pool, unixODBC sends SQL_ATTR_RESET_CONNECTION to the driver only if an ODBC 3.80
-    # environment opened the connection. The bundled unixODBC (2.3.11), which the tests link, sends it only through
-    # SQLSetConnectAttr, which the Unicode driver does not export (only SQLSetConnectAttrW): with pooling, the attributes
-    # that a test sets would stay on the connection for the next test. So the Unicode driver runs without pooling.
-    # The pooled run leaves out these tests (CLOUD_TESTS_NOT_POOLED), and a later step runs them without pooling:
+    # that each test connects. With CH_ODBC_TEST_CONNECTION_POOLING, the test fixture is an ODBC 3.80 application (as
+    # nanodbc is): when a connection goes back to the pool, unixODBC sends SQL_ATTR_RESET_CONNECTION to the driver only
+    # if an ODBC 3.80 environment opened the connection. The bundled unixODBC (2.3.11), which the tests link, sends it
+    # only through SQLSetConnectAttr, which the Unicode driver does not export (only SQLSetConnectAttrW): with pooling,
+    # the attributes that a test sets would stay on the connection for the next test. So the Unicode driver runs without
+    # pooling. The pooled run leaves out these tests (CLOUD_TESTS_NOT_POOLED), and a later step runs them without
+    # pooling:
     # - the tests of an ODBC 2 or an ODBC 3 environment: the pool of unixODBC ignores the ODBC version of the
     #   environment, and unixODBC never resets a connection that such an environment opened;
     # - the tests of the attributes set before the connect: for a pooled connection, unixODBC does not send them to the
@@ -431,7 +432,7 @@ jobs:
       id: cloud-tests-unicode
       timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
-      if: ${{ (success() || steps.cloud-tests-pooled.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
+      if: ${{ !cancelled() && (success() || steps.cloud-tests-pooled.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
       env:
         DSN: "ClickHouse DSN (ANSI)"
         ODBCSYSINI: ""  # Must be set for `ODBCINSTINI` and `ODBCINI` to work
@@ -445,7 +446,7 @@ jobs:
     - name: Test - Run C++ integration tests in the Cloud that need a connection without pooling (ANSI driver)
       timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
-      if: ${{ (success() || steps.cloud-tests-pooled.outcome == 'failure' || steps.cloud-tests-unicode.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
+      if: ${{ !cancelled() && (success() || steps.cloud-tests-pooled.outcome == 'failure' || steps.cloud-tests-unicode.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
       env:
         DSN: "ClickHouse DSN (ANSI)"
         ODBCSYSINI: ""  # Must be set for `ODBCINSTINI` and `ODBCINI` to work

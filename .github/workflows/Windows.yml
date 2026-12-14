@@ -334,10 +334,11 @@ jobs:
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
     # The Cloud tests run with the connection pooling of the Driver Manager. With CH_ODBC_TEST_CONNECTION_POOLING, the
-    # test programs enable pooling and are an ODBC 3.80 application (driver/test/gtest_main.cpp, client_test_base.h).
-    # The Driver Manager pools the connections of a driver that has `CPTimeout`: this step sets it for the drivers and
-    # removes it at the end, so that the other steps run without pooling (the local tests, and pyodbc, which enables
-    # pooling by default).
+    # test programs enable pooling, and the test fixture is an ODBC 3.80 application (driver/test/gtest_main.cpp,
+    # client_test_base.h).
+    # This step sets `CPTimeout` (the pool timeout of a driver) for the drivers and removes it at the end, so that the
+    # later steps (the TLS tests, and pyodbc in the Python tests, which enables pooling by default) run with the driver
+    # settings that they had before.
     - name: Test - Run C++ integration test in the Cloud, with connection pooling
       timeout-minutes: 30
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && matrix.architecture == 'x64' }}

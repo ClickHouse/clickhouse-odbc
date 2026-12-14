@@ -326,7 +326,7 @@ jobs:
       id: cloud-tests-unicode
       timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
-      if: ${{ (success() || steps.cloud-tests-pooled.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
+      if: ${{ !cancelled() && (success() || steps.cloud-tests-pooled.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
       env:
         DSN: "ClickHouse DSN (ANSI)"
         ODBCSYSINI: ""  # Must be set for `ODBCINSTINI` and `ODBCINI` to work
@@ -340,7 +340,7 @@ jobs:
     - name: Test - Run C++ integration tests in the Cloud that need a connection without pooling (ANSI driver)
       timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
-      if: ${{ (success() || steps.cloud-tests-pooled.outcome == 'failure' || steps.cloud-tests-unicode.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
+      if: ${{ !cancelled() && (success() || steps.cloud-tests-pooled.outcome == 'failure' || steps.cloud-tests-unicode.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
       env:
         DSN: "ClickHouse DSN (ANSI)"
         ODBCSYSINI: ""  # Must be set for `ODBCINSTINI` and `ODBCINI` to work
