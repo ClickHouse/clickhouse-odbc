@@ -162,11 +162,22 @@ negotiates, see
   matter. From version 1.6.0, this is OpenSSL 3.5. Earlier versions include an older OpenSSL with no post-quantum
   groups. If the `OPENSSL_CONF` environment variable is set, the driver reads the OpenSSL configuration file that it
   names. If not, the driver reads `/etc/ssl/openssl.cnf`. If that file has no `Groups` setting, the driver offers
-  `X25519MLKEM768` first. With a server that does not support `X25519MLKEM768`, it uses a classical group. A `Groups`
-  setting replaces the groups that the driver offers. The file of a Linux distribution can set it: for example, on
-  Rocky Linux 9.9 the default crypto policy sets only classical groups. To connect only with `X25519MLKEM768`, set
-  `OPENSSL_CONF` to the file in
+  `X25519MLKEM768` first. With a server that does not support `X25519MLKEM768`, it uses a classical group. Of the
+  hybrid groups, the driver offers only `X25519MLKEM768` by default. For a server that accepts only another hybrid
+  group, for example `SecP384r1MLKEM1024`, add that group to a `Groups` setting.
+
+  A `Groups` setting replaces the groups that the driver offers. The file of a Linux distribution can set it: for
+  example, on Rocky Linux 9.9 the default crypto policy sets only classical groups. In a `Groups` setting, include
+  `X25519MLKEM768` to keep the post-quantum key exchange, and `X25519` to also connect to a server without it. For
+  example: `Groups = X25519MLKEM768:SecP384r1MLKEM1024:X25519`.
+
+  To connect only with `X25519MLKEM768`, set `OPENSSL_CONF` to the file in
   [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it).
+  A connection to a server without `X25519MLKEM768` then fails with a TLS handshake error: SQLSTATE `HY000`,
+  `TLS connect error: ... handshake failure`. By default, `SQLConnect` and `SQLDriverConnect` do not connect to the
+  server, so the application gets the error from the first call that sends a query, for example `SQLExecute` or
+  `SQLExecDirect`. If the `VerifyConnectionEarly` parameter is `on`, `SQLConnect` and `SQLDriverConnect` return the
+  error.
   `OPENSSL_CONF` also applies to the other OpenSSL libraries in the application, not only to the driver.
 - **macOS:** The driver uses the same bundled OpenSSL as on Linux, not the TLS stack of macOS. The text for Linux
   applies.
