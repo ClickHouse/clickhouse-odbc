@@ -97,6 +97,11 @@ public:
     };
     HttpRequestData prepareHttpRequest();
 
+    /// Index of the first parameter set, from 'from_idx' on, that is to be sent, or the number of
+    /// parameter sets if there is none. The sets that the application marked SQL_PARAM_IGNORE
+    /// in SQL_ATTR_PARAM_OPERATION_PTR are skipped.
+    std::size_t findNextParamSet(std::size_t from_idx);
+
 private:
     void requestNextPackOfResultSets(std::unique_ptr<ResultMutator> && mutator);
     void sendParamSet(std::unique_ptr<ResultMutator> && mutator);

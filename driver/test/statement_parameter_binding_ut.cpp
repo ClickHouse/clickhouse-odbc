@@ -341,3 +341,32 @@ TEST_F(StatementBindingTest, FunctionLocate) {
     ASSERT_EQ(params["param_odbc_positional_2"], "haystack");
     ASSERT_EQ(params["param_odbc_positional_3"], "5");
 }
+
+TEST_F(StatementBindingTest, IgnoredParameterSetsAreSkipped) {
+    prepare("select ?");
+
+    const auto set_attr = [&] (SQLINTEGER attribute, SQLPOINTER value) {
+        ASSERT_TRUE(SQL_SUCCEEDED(impl::SetStmtAttr(&statement, attribute, value, 0)));
+    };
+
+    SQLUSMALLINT operation[4] = {SQL_PARAM_PROCEED, SQL_PARAM_IGNORE, SQL_PARAM_IGNORE, SQL_PARAM_PROCEED};
+    set_attr(SQL_ATTR_PARAMSET_SIZE, reinterpret_cast<SQLPOINTER>(4));
+
+    // Without an operation array every set is sent.
+    EXPECT_EQ(statement.findNextParamSet(0), 0);
+    EXPECT_EQ(statement.findNextParamSet(1), 1);
+    EXPECT_EQ(statement.findNextParamSet(4), 4);
+
+    set_attr(SQL_ATTR_PARAM_OPERATION_PTR, operation);
+    EXPECT_EQ(statement.findNextParamSet(0), 0);
+    EXPECT_EQ(statement.findNextParamSet(1), 3);
+    EXPECT_EQ(statement.findNextParamSet(2), 3);
+    EXPECT_EQ(statement.findNextParamSet(3), 3);
+    EXPECT_EQ(statement.findNextParamSet(4), 4);
+
+    operation[0] = operation[3] = SQL_PARAM_IGNORE;
+    EXPECT_EQ(statement.findNextParamSet(0), 4);
+
+    operation[2] = SQL_PARAM_PROCEED;
+    EXPECT_EQ(statement.findNextParamSet(0), 2);
+}
