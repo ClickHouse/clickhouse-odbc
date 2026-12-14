@@ -27,6 +27,15 @@ TEST(ReadOnlyQuery, Reads) {
         "SELECT into, outfile FROM t",
         "SELECT * FROM system.tables WHERE (1 == 1) ORDER BY name",
         "SELECT 1 AS INTO_OUTFILE",
+        // Block comments nest, as in the lexer of the server.
+        "SELECT 1 /* /* nested */ */",
+        "/* a /* b */ c */ SELECT 1",
+        "/* /* /* three levels */ */ */ SELECT 1",
+        "SELECT /* a /* b */ ; INSERT INTO t VALUES (1) */ 1",
+        "SELECT 1 /* /* */ ; INSERT INTO t SELECT 2 -- */",
+        "SELECT 1 /* a */ /* b */",
+        "SELECT 1 /**/",
+        "SELECT 1 /*/ a */",
     }) {
         EXPECT_TRUE(isReadOnlyQuery(query)) << query;
     }
@@ -64,7 +73,9 @@ TEST(ReadOnlyQuery, NotReads) {
         "SELECT \"open",
         "SELECT `open",
         "SELECT 1 /* open",
-        "SELECT 1 /* /* nested */ */",
+        "SELECT 1 /* /* nested, open */",
+        "SELECT 1 /* /* /* nested, open */ */",
+        "SELECT 1 /*/",
         "SELECT 1 # a comment",
         "SELECT 1 // a comment",
         "SELECT \xE2\x80\x98" "a\xE2\x80\x99",
@@ -75,6 +86,12 @@ TEST(ReadOnlyQuery, NotReads) {
         "SELECT 1 /* /* */ ' */; INSERT INTO t VALUES (1) -- '",
         "SELECT 1 # '\n; INSERT INTO t VALUES (1) -- '",
         "SELECT 1 // '\n; INSERT INTO t VALUES (1) -- '",
+        // The server reads a nested comment up to its last `*/`, so these are writes. The `/*` and
+        // the `*/` of `/*/` overlap: the server reads it as the start of a comment.
+        "/* /*/ SELECT 1 -- */ */ INSERT INTO t SELECT 2",
+        "/* /* */ SELECT 1 -- */ INSERT INTO t SELECT 2",
+        "/* a /* b */ c */ INSERT INTO t SELECT 2",
+        "/*/ SELECT 1 -- */ INSERT INTO t SELECT 2",
     }) {
         EXPECT_FALSE(isReadOnlyQuery(query)) << query;
     }

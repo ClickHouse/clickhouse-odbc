@@ -56,14 +56,26 @@ bool isReadOnlyQuery(std::string_view query) {
             continue;
         }
 
-        // A comment from `/*` to `*/`. The server supports nested comments, the driver does not.
+        // A comment from `/*` to `*/`. Comments nest: the scan is the same as in the lexer of the
+        // server (src/Parsers/Lexer.cpp), which reads `/*` before `*/`, so `/*/` opens a comment.
         if (rest.starts_with("/*")) {
-            const auto end_of_comment = query.find("*/", pos + 2);
-            if (end_of_comment == std::string_view::npos)
-                return false;
-            if (query.substr(pos + 2, end_of_comment - pos - 2).find("/*") != std::string_view::npos)
-                return false;
-            pos = end_of_comment + 2;
+            pos += 2;
+            std::size_t nesting_level = 1;
+            while (nesting_level > 0) {
+                if (pos + 2 > query.size())
+                    return false;
+                if (query[pos] == '/' && query[pos + 1] == '*') {
+                    pos += 2;
+                    ++nesting_level;
+                }
+                else if (query[pos] == '*' && query[pos + 1] == '/') {
+                    pos += 2;
+                    --nesting_level;
+                }
+                else {
+                    ++pos;
+                }
+            }
             continue;
         }
 
