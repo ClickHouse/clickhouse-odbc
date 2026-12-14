@@ -35,6 +35,8 @@ jobs:
       # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
       # (test/run_cloud_tests.*).
       CLOUD_TEST_SHARDS: 8
+      # The Cloud tests that run without the connection pooling of the Driver Manager (see the Cloud test steps).
+      CLOUD_TESTS_NOT_POOLED: ConnectionAttributes/EndTranTest.NoTransactionsAndOpenCursorIsPreserved/Environment*
       TEST_DATABASE: ''
 
     strategy:
@@ -339,19 +341,24 @@ jobs:
     # This step sets `CPTimeout` (the pool timeout of a driver) for the drivers and removes it at the end, so that the
     # later steps (the TLS tests, and pyodbc in the Python tests, which enables pooling by default) run with the driver
     # settings that they had before.
+    # With pooling, SQLEndTran on the environment handle returns SQL_INVALID_HANDLE, with no diagnostics (the cause, in
+    # the Driver Manager or in the driver, is not known yet; the SQLEndTran docs give HY092 for a shared environment).
+    # These tests (CLOUD_TESTS_NOT_POOLED) run in the next step, without pooling.
     - name: Test - Run C++ integration test in the Cloud, with connection pooling
+      id: cloud-tests-pooled
       timeout-minutes: 30
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && matrix.architecture == 'x64' }}
       working-directory: ${{ github.workspace }}/build
       env:
         CH_ODBC_TEST_CONNECTION_POOLING: "1"
-        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT
+        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT:${{ env.CLOUD_TESTS_NOT_POOLED }}
       run: |
         $drivers = "ClickHouse ODBC Driver (ANSI)", "ClickHouse ODBC Driver (Unicode)"
         foreach ($driver in $drivers) {
           reg add "HKLM\SOFTWARE\ODBC\ODBCINST.INI\$driver" /v CPTimeout /t REG_SZ /d 120 /f
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
+        $cleanupFailed = $false
         try {
           & "${{ github.workspace }}\source\test\run_cloud_tests.ps1" -Shards ([int]$env:CLOUD_TEST_SHARDS) `
             -BinDir "driver\test\${{ matrix.build_type }}" -Dsns "ClickHouse AWS ANSI ZSTD", "ClickHouse AWS Unicode ZSTD"
@@ -360,9 +367,25 @@ jobs:
         finally {
           foreach ($driver in $drivers) {
             reg delete "HKLM\SOFTWARE\ODBC\ODBCINST.INI\$driver" /v CPTimeout /f
+            if ($LASTEXITCODE -ne 0) { $cleanupFailed = $true }
           }
         }
+        if ($cleanupFailed) {
+          Write-Host "::error::Could not remove CPTimeout of the drivers"
+          exit 1
+        }
         exit $status
+
+    # This step runs also when the Cloud test step before it failed.
+    - name: Test - Run C++ integration tests in the Cloud that need a connection without pooling
+      timeout-minutes: 30
+      if: ${{ !cancelled() && (success() || steps.cloud-tests-pooled.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && matrix.architecture == 'x64' }}
+      working-directory: ${{ github.workspace }}/build
+      env:
+        GTEST_FILTER: ${{ env.CLOUD_TESTS_NOT_POOLED }}
+      run: |
+        & "${{ github.workspace }}\source\test\run_cloud_tests.ps1" -Shards 1 `
+          -BinDir "driver\test\${{ matrix.build_type }}" -Dsns "ClickHouse AWS ANSI ZSTD", "ClickHouse AWS Unicode ZSTD"
 
     - name: Prepare Pythons dependencies
       if: ${{ matrix.architecture == 'x64' }}
