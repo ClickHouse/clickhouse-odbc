@@ -1,10 +1,14 @@
 // The TLS handshake of the driver with the server of the test DSN: the TLS version, the key exchange group, and
 // whether the driver offers the hybrid post-quantum group X25519MLKEM768.
 //
-// The test skips unless the DSN uses https. The Cloud step of .github/workflows/Linux.yml runs it against ClickHouse
-// Cloud, and test/run_cloud_tests.sh prints its PQ-TLS lines. Cloud is rolling out X25519MLKEM768 with X25519 as the
-// fallback, so the test passes with either group. With CH_EXPECT_HYBRID_KEX=1 (from the repository variable of the
-// same name), it also requires X25519MLKEM768.
+// The test skips unless the DSN uses https and its server is a ClickHouse Cloud service (*.clickhouse.cloud). With
+// CH_ODBC_TEST_TLS_HANDSHAKE=1, it runs with any https server, for example a local TLS endpoint. The Cloud steps of
+// .github/workflows/Linux.yml and macOS.yml run it, and test/run_cloud_tests.sh prints its PQ-TLS lines. Cloud is
+// rolling out X25519MLKEM768 with X25519 as the fallback, and a service can be classical, so the test passes with any
+// group of a TLS 1.3 handshake. With CH_EXPECT_HYBRID_KEX=1 (from the repository variable of the same name), it requires
+// X25519MLKEM768. It skips that part only for an OpenSSL before 3.5, which has no hybrid group: an OpenSSL configuration
+// that leaves the group out makes it fail. A shard that fails runs once more (run_cloud_tests.sh), so in strict mode one
+// hybrid handshake in two attempts passes.
 //
 // The other tests of this program call the driver library through the Driver Manager, and a test cannot reach the
 // copy of curl and OpenSSL in that library. So this test connects with the Connection class of the driver, which is
@@ -193,7 +197,14 @@ std::optional<bool> libraryOffersTheHybridGroup() {
 }
 
 // `<provider>/<region>` of a Cloud host name `<id>.<region>.<provider>.clickhouse.cloud`, else "unknown".
-std::string cloudOf(const std::string & host) {
+std::string cloudOf(std::string host) {
+    for (auto & c : host) {
+        if (c >= 'A' && c <= 'Z') // host names are case-insensitive
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+    if (!host.empty() && host.back() == '.') // a fully qualified name
+        host.pop_back();
+
     static const std::string suffix = ".clickhouse.cloud";
     if (host.size() <= suffix.size() || host.compare(host.size() - suffix.size(), suffix.size(), suffix) != 0)
         return "unknown";
@@ -204,8 +215,6 @@ std::string cloudOf(const std::string & host) {
             labels.emplace_back();
         else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')
             labels.back() += c;
-        else if (c >= 'A' && c <= 'Z') // host names are case-insensitive
-            labels.back() += static_cast<char>(c - 'A' + 'a');
         else
             return "unknown";
     }
@@ -214,11 +223,18 @@ std::string cloudOf(const std::string & host) {
     return labels[labels.size() - 1] + "/" + labels[labels.size() - 2];
 }
 
-std::string withoutHost(std::string text, const std::string & host) {
-    if (host.empty())
-        return text;
-    for (auto pos = text.find(host); pos != std::string::npos; pos = text.find(host, pos))
-        text.replace(pos, host.size(), "<host>");
+// An error message of the driver that is safe for the log: without the host name, and without the body of an error
+// response of the server (it can name the user and the identity provider).
+std::string safeError(std::string text, const std::string & host) {
+    static const std::string body_marker = "Received error:";
+    if (const auto pos = text.find(body_marker); pos != std::string::npos)
+        text = text.substr(0, pos) + "(the response body is left out)";
+
+    static const std::string placeholder = "<host>";
+    if (!host.empty()) {
+        for (auto pos = text.find(host); pos != std::string::npos; pos = text.find(host, pos + placeholder.size()))
+            text.replace(pos, host.size(), placeholder);
+    }
     return text;
 }
 
@@ -247,22 +263,33 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
     const char * strict_value = std::getenv("CH_EXPECT_HYBRID_KEX");
     const bool strict = (strict_value != nullptr && std::string(strict_value) == "1");
 
+    {
+        std::lock_guard lock(handshakes_mutex);
+        finished_handshakes.clear();
+    }
+
+    // With VerifyConnectionEarly, the connect would send a request before the test knows the host name, which it removes
+    // from the error messages. The handshake then happens at the `SELECT 1` below.
     Environment environment{Driver::getInstance()};
     Connection connection{environment};
-    connection.connect("DSN={" + TestEnvironment::getInstance().getDSN() + "}");
+    try {
+        connection.connect("DSN={" + TestEnvironment::getInstance().getDSN() + "};VerifyConnectionEarly=no");
+    }
+    catch (const std::exception &) {
+        FAIL() << "the connect with the DSN failed (the message is left out: it can name the server)";
+    }
 
     const auto uri = connection.getUri();
     if (uri.getScheme() != "https")
         GTEST_SKIP() << "the DSN does not use https";
     const auto host = uri.getHost();
+    const auto cloud = cloudOf(host);
+    const char * any_host_value = std::getenv("CH_ODBC_TEST_TLS_HANDSHAKE");
+    if (cloud == "unknown" && !(any_host_value != nullptr && std::string(any_host_value) == "1"))
+        GTEST_SKIP() << "the server of the DSN is not a ClickHouse Cloud service, and CH_ODBC_TEST_TLS_HANDSHAKE is not 1";
 
     const auto library_offers_hybrid = libraryOffersTheHybridGroup();
     ASSERT_TRUE(library_offers_hybrid.has_value()) << "the callbacks did not see the ClientHello of a new SSL_CTX";
-
-    {
-        std::lock_guard lock(handshakes_mutex);
-        finished_handshakes.clear();
-    }
 
     try {
         auto & statement = connection.allocateChild<Statement>();
@@ -276,7 +303,7 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
         statement.deallocateSelf();
     }
     catch (const std::exception & e) {
-        FAIL() << "SELECT 1 failed: " << withoutHost(e.what(), host);
+        FAIL() << "SELECT 1 failed: " << safeError(e.what(), host);
     }
 
     std::vector<Handshake> handshakes;
@@ -287,33 +314,37 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
     ASSERT_FALSE(handshakes.empty()) << "the callbacks saw no finished TLS handshake of the driver";
 
     const std::string stack = "OpenSSL " + std::to_string(OPENSSL_version_major()) + "." +
-        std::to_string(OPENSSL_version_minor()) + "." + std::to_string(OPENSSL_version_patch()) + " (bundled)";
+        std::to_string(OPENSSL_version_minor()) + "." + std::to_string(OPENSSL_version_patch());
+    const bool openssl_has_hybrid_groups =
+        (OPENSSL_version_major() > 3 || (OPENSSL_version_major() == 3 && OPENSSL_version_minor() >= 5));
 
     for (const auto & handshake : handshakes) {
         std::string hybrid_support = "yes";
         if (!handshake.hybrid_offered) {
             if (*library_offers_hybrid)
                 hybrid_support = "no:not-offered-by-the-driver";
-            else if (OPENSSL_version_major() < 3 || (OPENSSL_version_major() == 3 && OPENSSL_version_minor() < 5))
+            else if (!openssl_has_hybrid_groups)
                 hybrid_support = "no:openssl-before-3.5";
             else
                 hybrid_support = "no:not-in-the-groups-of-the-openssl-configuration";
         }
 
         std::cout << "PQ-TLS protocol=https tls=" << handshake.version << " group=" << groupName(handshake.group)
-                  << " hybrid_support=" << hybrid_support << " stack=" << stack << " cloud=" << cloudOf(host)
+                  << " hybrid_support=" << hybrid_support << " stack=" << stack << " cloud=" << cloud
                   << " strict=" << (strict ? 1 : 0) << std::endl;
+
+        if (strict && openssl_has_hybrid_groups) {
+            EXPECT_EQ(groupName(handshake.group), "X25519MLKEM768") << "CH_EXPECT_HYBRID_KEX=1, hybrid_support=" << hybrid_support;
+        }
 
         EXPECT_EQ(handshake.version, "TLSv1.3");
         // The driver offers the groups of the bundled OpenSSL: it does not stop the hybrid key exchange.
-        if (*library_offers_hybrid)
+        if (*library_offers_hybrid) {
             EXPECT_TRUE(handshake.hybrid_offered) << "the bundled OpenSSL offers X25519MLKEM768, the driver does not";
+        }
     }
 
-    if (strict) {
-        if (!*library_offers_hybrid)
-            GTEST_SKIP() << "CH_EXPECT_HYBRID_KEX=1, but the bundled OpenSSL does not offer X25519MLKEM768 here";
-        for (const auto & handshake : handshakes)
-            EXPECT_EQ(groupName(handshake.group), "X25519MLKEM768") << "CH_EXPECT_HYBRID_KEX=1";
+    if (strict && !openssl_has_hybrid_groups) {
+        GTEST_SKIP() << "CH_EXPECT_HYBRID_KEX=1, but " << stack << " has no hybrid groups";
     }
 }

@@ -6,6 +6,10 @@
 # is its own, because the tests use fixed table names. A failed shard runs once more, as
 # `ctest --repeat until-pass:2` does for a whole test.
 #
+# TLSHandshakeTest (driver/test/tls_handshake_it.cpp) writes a PQ-TLS line for each TLS handshake: the script prints
+# these lines of each shard that passed. With CH_EXPECT_HYBRID_KEX=1, the script fails when no shard wrote one, so that a
+# strict run cannot pass with no handshake checked.
+#
 # Usage, from the build directory: run_cloud_tests.sh <shards> <test program directory> <DSN>...
 set -uo pipefail
 
@@ -15,6 +19,7 @@ shift 2
 
 logdir=$(mktemp -d)
 failed=0
+tls_handshakes=0
 
 run_shard() {
     local program=$1 dsn=$2 index=$3 log=$4
@@ -39,13 +44,19 @@ for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-o
                     echo "$program, $dsn, shard $i: failed again"
                     cat "$log"
                     failed=1
+                    continue
                 fi
             fi
-            # TLSHandshakeTest (driver/test/tls_handshake_it.cpp) writes a PQ-TLS line for each handshake.
             grep -h '^PQ-TLS ' "$log" || true
+            tls_handshakes=$((tls_handshakes + $(grep -c '^PQ-TLS ' "$log")))
         done
         echo "$program, $dsn: $((SECONDS - start)) s for $shards shards"
     done
 done
+
+if [[ ${CH_EXPECT_HYBRID_KEX:-} == 1 && $tls_handshakes -eq 0 ]]; then
+    echo "CH_EXPECT_HYBRID_KEX=1, but no test reported a TLS handshake (TLSHandshakeTest did not run, or skipped)"
+    failed=1
+fi
 
 exit "$failed"
