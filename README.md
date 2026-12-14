@@ -21,6 +21,7 @@ See [LICENSE](LICENSE) file for licensing information.
 - [Installation](#installation)
 - [Configuration](#configuration)
   - [URL query string](#url-query-string)
+  - [OAuth (ClickHouse Cloud)](#oauth-clickhouse-cloud)
   - [Connection pooling](#connection-pooling)
   - [Troubleshooting: driver manager tracing and driver logging](#troubleshooting-driver-manager-tracing-and-driver-logging)
 - [Building from sources](#building-from-sources)
@@ -94,12 +95,15 @@ The list of DSN parameters recognized by the driver is as follows:
 |        Parameter        |                                                      Default value                                                       | Description                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | :---------------------: | :----------------------------------------------------------------------------------------------------------------------: | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 |          `Url`          |                                                          empty                                                           | URL that points to a running ClickHouse instance, may include username, password, port, database, etc. Also, see [URL query string](#url-query-string)                                                                                                                                                                                                                                                                       |
-|         `Proto`         | deduced from `Url`, or from `Port` and `SSLMode`: `https` if `443` or `8443` or `SSLMode` is not empty, `http` otherwise | Protocol, one of: `http`, `https`                                                                                                                                                                                                                                                                                                                                                                                            |
+|         `Proto`         | deduced from `Url`, or from `Port` and `SSLMode`: `https` if `443` or `8443` or `SSLMode` is not empty, `http` otherwise; with OAuth, `https` for a host of ClickHouse Cloud, see [OAuth (ClickHouse Cloud)](#oauth-clickhouse-cloud) | Protocol, one of: `http`, `https` |
 |   `Server` or `Host`    |                                                    deduced from `Url`                                                    | IP or hostname of a server with a running ClickHouse instance on it                                                                                                                                                                                                                                                                                                                                                          |
 |         `Port`          |                         deduced from `Url`, or from `Proto`: `8443` if `https`, `8123` otherwise                         | Port on which the ClickHouse instance is listening                                                                                                                                                                                                                                                                                                                                                                           |
 |         `Path`          |                                                         `/query`                                                         | Path portion of the URL                                                                                                                                                                                                                                                                                                                                                                                                      |
 |   `UID` or `Username`   |                                                        `default`                                                         | User name                                                                                                                                                                                                                                                                                                                                                                                                                    |
 |   `PWD` or `Password`   |                                                          empty                                                           | Password                                                                                                                                                                                                                                                                                                                                                                                                                     |
+|      `AccessToken`      | empty | A JWT that the driver sends to the server as the bearer token (`Authorization: Bearer <JWT>`), instead of `UID` and `PWD`. The driver does not read it: the application gets a new one when it expires. Cannot be used together with `OAuthAccessToken` |
+|   `OAuthAccessToken`    | empty | An OAuth access token of the identity provider of ClickHouse Cloud. The driver exchanges it for a ClickHouse JWT, see [OAuth (ClickHouse Cloud)](#oauth-clickhouse-cloud) |
+| `OAuthTokenExchangeUrl` | for a host of ClickHouse Cloud: the token exchange endpoint of the ClickHouse Cloud API | The endpoint that exchanges the access token for a ClickHouse JWT. Required for a host that is not a host of ClickHouse Cloud. Must be an `https` URL, or an `http` URL of a loopback address |
 |       `Database`        |                                                        `default`                                                         | Database name to connect to                                                                                                                                                                                                                                                                                                                                                                                                  |
 |        `Timeout`        |                                                           `30`                                                           | Connection timeout                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `VerifyConnectionEarly` |                                                          `off`                                                           | Verify the connection and credentials during `SQLConnect` and similar calls (adds a typical overhead of one trivial remote query execution), otherwise, possible connection-related failures will be detected later, during `SQLExecute` and similar calls                                                                                                                                                                   |
@@ -127,6 +131,43 @@ The list of parameters in the query string of the URL that are also recognized b
 | `default_format` | `ODBCDriver2` | Default wire format of the resulting data that the server will send to the driver. Formats supported by the driver are: `ODBCDriver2` and `RowBinaryWithNamesAndTypes` (experimental) |
 
 Note, that currently there is a difference in timezone handling between `ODBCDriver2` and `RowBinaryWithNamesAndTypes` formats: in `ODBCDriver2` date and time values are presented to the ODBC application in server's timezone, wherease in `RowBinaryWithNamesAndTypes` they are converted to local timezone. This behavior will be changed/parametrized in future. If server and ODBC application timezones are the same, date and time values handling will effectively be identical between these two formats.
+
+### OAuth (ClickHouse Cloud)
+
+With `OAuthAccessToken`, the driver authenticates to ClickHouse Cloud with a ClickHouse JWT, instead of `UID` and `PWD`:
+
+1. The application gets an OAuth access token from the identity provider of ClickHouse Cloud.
+2. The driver exchanges the access token for a ClickHouse JWT at the token exchange endpoint of ClickHouse Cloud. It sends the JWT to the server as the bearer token (`Authorization: Bearer <JWT>`).
+3. The driver does not know when the access token expires. When the token exchange endpoint rejects it, for example because it has expired, the statement fails with SQLSTATE 28000, and the application connects again with a new access token.
+
+For a host of ClickHouse Cloud (`*.clickhouse.cloud`), the driver knows the token exchange endpoint. For another host, set `OAuthTokenExchangeUrl`. `AccessToken` cannot be used together with OAuth.
+
+HTTPS:
+
+- With OAuth, `Proto` is `https` by default for a host of ClickHouse Cloud, if `Proto`, the scheme of `Url` and `Port` are not set.
+- The connection fails if it uses `http`, except to a loopback address (`localhost`, `127.0.0.0/8`, `::1`). The same rule applies to `OAuthTokenExchangeUrl`.
+- The driver does not follow a redirect to another scheme, host or port.
+
+Renewal of the JWT:
+
+- A ClickHouse JWT is valid for about 5 minutes. The driver reads the `exp` claim of the JWT, and gets a new JWT before a request when the JWT expires in less than 30 seconds.
+- The driver does not check the signature of the JWT: the server does. The driver does not read the access token.
+- A JWT without an `exp` claim is used until the server rejects it.
+
+When the server rejects the JWT before the query starts (for example, a JWT without an `exp` claim, a revoked JWT, or a clock that is not right), the driver forgets the JWT, and the next request gets a new one. The driver sends the request again, once, with a new JWT, only if all of these are true:
+
+- The query is a read: after white space and comments, its first word is `SELECT`, `SHOW`, `DESCRIBE`, `DESC` or `EXISTS`; it is one query (no second query after a `;`); and it has no `INTO OUTFILE`.
+- The URL, and the URL of each redirect, have no `query` parameter. The server puts the `query` parameter and the request body together into one query.
+
+Otherwise, the statement fails with SQLSTATE 28000. The driver does not know if a write ran, so it does not send the write again: the application decides if it executes the statement again. The driver also does not send a request again if:
+
+- the error came after the server started the query (the response has the `X-ClickHouse-Query-Id` header);
+- the response has HTTP status 401 or 403, but no exception code of the server (for example, from a proxy). The driver forgets the JWT;
+- the server rejects the new JWT too. The driver forgets that JWT too.
+
+A `SELECT` can have side effects, for example a table function or a dictionary that sends a request to another system. Such a query can run twice when the driver sends it again.
+
+The driver does not write the tokens to the driver log. In the text of the server that goes into the driver log or into an error message, the driver replaces the credentials of the request with `******`.
 
 ### Connection pooling
 
