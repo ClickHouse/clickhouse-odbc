@@ -305,6 +305,10 @@ struct BoundTypeInfo {
 std::string convertCTypeToDataSourceType(const BoundTypeInfo & type_info);
 std::string convertSQLTypeToDataSourceType(const BoundTypeInfo & type_info);
 std::string convertSQLOrCTypeToDataSourceType(const BoundTypeInfo & type_info);
+
+// Whether the integer in the text 'value' fits the type that 'convertSQLTypeToDataSourceType' gives
+// to the parameter. The server parses an integer that does not fit into another number, without an error.
+bool isIntegerInRangeOfSQLType(const BoundTypeInfo & type_info, const std::string & value) noexcept;
 bool isMappedToStringDataSourceType(SQLSMALLINT sql_type, SQLSMALLINT c_type) noexcept;
 
 // Directly write raw bytes to the buffer, respecting its size.

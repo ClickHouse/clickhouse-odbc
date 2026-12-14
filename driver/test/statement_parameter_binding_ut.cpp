@@ -341,3 +341,73 @@ TEST_F(StatementBindingTest, FunctionLocate) {
     ASSERT_EQ(params["param_odbc_positional_2"], "haystack");
     ASSERT_EQ(params["param_odbc_positional_3"], "5");
 }
+
+TEST_F(StatementBindingTest, IntegerOutOfRangeOfSqlType) {
+    prepare("select ?");
+
+    const auto state_of_execute = [&] () -> std::string {
+        try {
+            execute();
+        } catch (const SqlException & ex) {
+            return ex.getSQLState();
+        }
+        return "";
+    };
+
+    SQLLEN len = sizeof(SQLBIGINT);
+    SQLBIGINT big = 4294967301LL; // 2^32 + 5
+    bind(1, SQL_PARAM_INPUT, SQL_C_SBIGINT, SQL_INTEGER, 0, 0, &big, 0, &len);
+    EXPECT_EQ(state_of_execute(), "22003");
+
+    big = 2147483647LL;
+    EXPECT_EQ(state_of_execute(), "");
+    big = -2147483648LL;
+    EXPECT_EQ(state_of_execute(), "");
+    big = -2147483649LL;
+    EXPECT_EQ(state_of_execute(), "22003");
+
+    char text[] = "9223372036854775808";
+    SQLLEN text_len = SQL_NTS;
+    bind(1, SQL_PARAM_INPUT, SQL_C_CHAR, SQL_BIGINT, 0, 0, text, sizeof(text), &text_len);
+    EXPECT_EQ(state_of_execute(), "22003");
+
+    SQLINTEGER wide = 300;
+    len = sizeof(wide);
+    bind(1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_TINYINT, 0, 0, &wide, 0, &len);
+    EXPECT_EQ(state_of_execute(), "22003");
+
+    wide = 40000;
+    bind(1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_SMALLINT, 0, 0, &wide, 0, &len);
+    EXPECT_EQ(state_of_execute(), "22003");
+}
+
+TEST_F(StatementBindingTest, UnsignedIntegerKeepsItsRange) {
+    prepare("select ?, ?, ?, ?");
+
+    SQLCHAR u8 = 200;
+    SQLUSMALLINT u16 = 60000;
+    SQLUINTEGER u32 = 4000000000U;
+    SQLUBIGINT u64 = 18446744073709551615ULL;
+    SQLLEN len;
+
+    len = sizeof(u8);
+    bind(1, SQL_PARAM_INPUT, SQL_C_UTINYINT, SQL_TINYINT, 0, 0, &u8, 0, &len);
+    len = sizeof(u16);
+    bind(2, SQL_PARAM_INPUT, SQL_C_USHORT, SQL_SMALLINT, 0, 0, &u16, 0, &len);
+    len = sizeof(u32);
+    bind(3, SQL_PARAM_INPUT, SQL_C_ULONG, SQL_INTEGER, 0, 0, &u32, 0, &len);
+    len = sizeof(u64);
+    bind(4, SQL_PARAM_INPUT, SQL_C_UBIGINT, SQL_BIGINT, 0, 0, &u64, 0, &len);
+
+    auto [query, params] = execute();
+    ASSERT_EQ(query,
+        "select "
+        "{odbc_positional_1:Nullable(UInt8)}, "
+        "{odbc_positional_2:Nullable(UInt16)}, "
+        "{odbc_positional_3:Nullable(UInt32)}, "
+        "{odbc_positional_4:Nullable(UInt64)}");
+    ASSERT_EQ(params["param_odbc_positional_1"], "200");
+    ASSERT_EQ(params["param_odbc_positional_2"], "60000");
+    ASSERT_EQ(params["param_odbc_positional_3"], "4000000000");
+    ASSERT_EQ(params["param_odbc_positional_4"], "18446744073709551615");
+}

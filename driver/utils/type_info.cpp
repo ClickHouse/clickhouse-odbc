@@ -1,5 +1,6 @@
 #include "driver/utils/type_info.h"
 
+#include <algorithm>
 #include <charconv>
 #include <ctime>
 #include <iomanip>
@@ -441,6 +442,14 @@ std::string convertCTypeToDataSourceType(const BoundTypeInfo & type_info) {
     return type_name;
 }
 
+namespace {
+
+bool isUnsignedIntegerCType(SQLSMALLINT c_type) noexcept {
+    return c_type == SQL_C_UTINYINT || c_type == SQL_C_USHORT || c_type == SQL_C_ULONG || c_type == SQL_C_UBIGINT;
+}
+
+}
+
 std::string convertSQLTypeToDataSourceType(const BoundTypeInfo & type_info) {
     const auto set_nullability = [is_nullable = type_info.is_nullable] (const std::string & type_name) {
         return (is_nullable ? "Nullable(" + type_name + ")" : type_name);
@@ -473,19 +482,19 @@ std::string convertSQLTypeToDataSourceType(const BoundTypeInfo & type_info) {
             break;
 
         case SQL_TINYINT:
-            type_name = set_nullability("Int8");
+            type_name = set_nullability(isUnsignedIntegerCType(type_info.c_type) ? "UInt8" : "Int8");
             break;
 
         case SQL_SMALLINT:
-            type_name = set_nullability("Int16");
+            type_name = set_nullability(isUnsignedIntegerCType(type_info.c_type) ? "UInt16" : "Int16");
             break;
 
         case SQL_INTEGER:
-            type_name = set_nullability("Int32");
+            type_name = set_nullability(isUnsignedIntegerCType(type_info.c_type) ? "UInt32" : "Int32");
             break;
 
         case SQL_BIGINT:
-            type_name = set_nullability("Int64");
+            type_name = set_nullability(isUnsignedIntegerCType(type_info.c_type) ? "UInt64" : "Int64");
             break;
 
         case SQL_REAL:
@@ -551,6 +560,37 @@ std::string convertSQLTypeToDataSourceType(const BoundTypeInfo & type_info) {
         throw std::runtime_error("Unable to deduce data source type from SQL type");
 
     return type_name;
+}
+
+bool isIntegerInRangeOfSQLType(const BoundTypeInfo & type_info, const std::string & value) noexcept {
+    unsigned bits = 0;
+    switch (type_info.sql_type) {
+        case SQL_TINYINT:  bits = 8;  break;
+        case SQL_SMALLINT: bits = 16; break;
+        case SQL_INTEGER:  bits = 32; break;
+        case SQL_BIGINT:   bits = 64; break;
+        default: return true;
+    }
+
+    // Only a plain integer is checked; anything else is left to the server.
+    const char * first = value.data();
+    const char * last = first + value.size();
+    const bool negative = (first != last && *first == '-');
+    if (first != last && (*first == '-' || *first == '+'))
+        ++first;
+    if (first == last || !std::all_of(first, last, [] (char c) { return c >= '0' && c <= '9'; }))
+        return true;
+
+    unsigned long long magnitude = 0;
+    if (std::from_chars(first, last, magnitude).ec != std::errc())
+        return false;
+
+    const bool is_unsigned = isUnsignedIntegerCType(type_info.c_type);
+    const unsigned long long max_unsigned = (bits == 64 ? ~0ULL : (1ULL << bits) - 1);
+    if (negative)
+        return magnitude == 0 || (!is_unsigned && magnitude <= (max_unsigned >> 1) + 1);
+
+    return magnitude <= (is_unsigned ? max_unsigned : max_unsigned >> 1);
 }
 
 std::string convertSQLOrCTypeToDataSourceType(const BoundTypeInfo & type_info) {
