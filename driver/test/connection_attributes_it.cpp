@@ -244,6 +244,11 @@ protected:
         value.resize(length_in_bytes);
         ODBC_CALL_ON_DBC_THROW(hdbc, SQLSetConnectAttr(
             hdbc, SQL_ATTR_CURRENT_CATALOG, value.data(), static_cast<SQLINTEGER>(length_in_bytes)));
+
+        // The driver got the value without the null characters.
+        SQLINTEGER length = -1;
+        getCurrentCatalog(length);
+        EXPECT_EQ(length, static_cast<SQLINTEGER>(length_in_bytes));
     }
 
     void disconnect()
