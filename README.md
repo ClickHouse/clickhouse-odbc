@@ -21,6 +21,7 @@ See [LICENSE](LICENSE) file for licensing information.
 - [Installation](#installation)
 - [Configuration](#configuration)
   - [URL query string](#url-query-string)
+  - [Connection pooling](#connection-pooling)
   - [Troubleshooting: driver manager tracing and driver logging](#troubleshooting-driver-manager-tracing-and-driver-logging)
 - [Building from sources](#building-from-sources)
 - [Appendices](#appendices)
@@ -126,6 +127,33 @@ The list of parameters in the query string of the URL that are also recognized b
 | `default_format` | `ODBCDriver2` | Default wire format of the resulting data that the server will send to the driver. Formats supported by the driver are: `ODBCDriver2` and `RowBinaryWithNamesAndTypes` (experimental) |
 
 Note, that currently there is a difference in timezone handling between `ODBCDriver2` and `RowBinaryWithNamesAndTypes` formats: in `ODBCDriver2` date and time values are presented to the ODBC application in server's timezone, wherease in `RowBinaryWithNamesAndTypes` they are converted to local timezone. This behavior will be changed/parametrized in future. If server and ODBC application timezones are the same, date and time values handling will effectively be identical between these two formats.
+
+### Connection pooling
+
+Each ODBC connection keeps its HTTP connection to the server open between queries (keep-alive, and the TLS session for HTTPS). `SQLDisconnect` closes it. Thus, an application that connects for each query opens a new connection each time, and for HTTPS makes a new TLS handshake. To reuse connections, turn on the connection pooling of the driver manager. The pool is in the process of the application: it does not help a program that starts again for each query. The driver does not support driver-aware pooling (`SQL_CP_DRIVER_AWARE`, see [#745](https://github.com/ClickHouse/clickhouse-odbc/issues/745)).
+
+UnixODBC: set `Pooling = Yes` in the `[ODBC]` section of `odbcinst.ini`, and `CPTimeout` in the section of the driver. `CPTimeout` is the number of seconds that an unused connection stays in the pool. With no `CPTimeout`, UnixODBC keeps no connection of the driver in the pool. From UnixODBC 2.3.12, the application can also turn pooling on with `SQL_ATTR_CONNECTION_POOLING`, as on Windows, in place of `Pooling = Yes`. When the application frees its environment handle, UnixODBC closes the pooled connections of that environment, so the application must keep the environment handle.
+
+```ini
+[ODBC]
+Pooling = Yes
+
+[ClickHouse ODBC Driver (Unicode)]
+Driver    = /usr/local/lib64/libclickhouseodbcw.so
+CPTimeout = 60
+```
+
+MDAC/WDAC: the application turns pooling on. Before it allocates its environment, it calls `SQLSetEnvAttr` with a null environment handle to set `SQL_ATTR_CONNECTION_POOLING` to `SQL_CP_ONE_PER_DRIVER` or `SQL_CP_ONE_PER_HENV`. The time that an unused connection stays in the pool is the `CPTimeout` value of the driver: double-click the driver on the **Connection Pooling** tab of the ODBC Data Source Administrator to set it. See [Driver Manager Connection Pooling](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/driver-manager-connection-pooling).
+
+Pooling with iODBC is not tested.
+
+The next user of a pooled connection gets the connection as the previous user left it, with these exceptions and limits:
+
+- Before the driver manager puts a connection into the pool, it can tell the driver to reset the connection (`SQL_ATTR_RESET_CONNECTION`). Then the driver sets the current catalog (`SQL_ATTR_CURRENT_CATALOG`) and `SQL_ATTR_METADATA_ID` back to their values at the connect. Versions up to 1.7.0-beta.1 do not reset them ([#748](https://github.com/ClickHouse/clickhouse-odbc/issues/748)).
+- UnixODBC sends this reset only when the application set `SQL_ATTR_ODBC_VERSION` to `SQL_OV_ODBC3_80`. Before version 2.3.13, UnixODBC sends it only to the ANSI driver, because the Unicode driver has no `SQLSetConnectAttr` function (only `SQLSetConnectAttrW`). With no reset, the next user gets the catalog and the `SQL_ATTR_METADATA_ID` value of the previous user. If the application changes them, it must set them again after each connect.
+- UnixODBC selects a pooled connection by the connection arguments only (data source, user name and password, or the connection string). The attributes that the application sets before the connect, and the ODBC version of its environment, do not apply to a pooled connection: it keeps those of the application that opened it.
+- With `AutoSessionId`, a pooled connection keeps its server session: the next user gets the temporary tables and the `SET` settings of the previous user ([#751](https://github.com/ClickHouse/clickhouse-odbc/issues/751)).
+- If a reused HTTP connection closes after the server ran a statement but before the response arrives, libcurl sends the statement again, and the server runs it two times ([#655](https://github.com/ClickHouse/clickhouse-odbc/issues/655)). Pooling reuses HTTP connections more often.
 
 ### Troubleshooting: driver manager tracing and driver logging
 
