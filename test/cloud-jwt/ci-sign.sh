@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# CI step: signs the tokens of driver/test/cloud_jwt_it.cpp and checks that the Cloud service
-# accepts the valid one. Writes the step outputs `token` and `expired_token`.
+# CI step: signs the tokens of driver/test/cloud_jwt_it.cpp and writes them to the step outputs
+# `token` and `expired_token`.
 #
 # Environment:
 #   CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY  the PEM private key
-#   CLOUD_HOST                            the host name of the Cloud test service
-#   TEST_DATABASE                         optional, the check uses its first shard database
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -22,6 +20,7 @@ work=$(mktemp -d "$temp/jwt.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 key=$work/key.pem
 printf '%s\n' "$CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY" > "$key"
+unset CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY
 openssl pkey -in "$key" -pubout -out "$work/public.pem"
 
 verify() {
@@ -43,10 +42,3 @@ verify "$expired_token"
     echo "token=$token"
     echo "expired_token=$expired_token"
 } >> "$GITHUB_OUTPUT"
-
-database=${TEST_DATABASE:+${TEST_DATABASE}_0}
-user=$(curl --fail-with-body -sS -X POST \
-    "https://$CLOUD_HOST:8443/?database=${database:-default}" \
-    -H "Authorization: Bearer $token" \
-    --data-binary "SELECT currentUser()")
-echo "The JWT logs in as: $user"

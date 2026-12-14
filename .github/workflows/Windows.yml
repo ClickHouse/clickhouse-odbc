@@ -340,7 +340,6 @@ jobs:
       shell: bash
       env:
         CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY }}
-        CLOUD_HOST: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}
       run: bash ../source/test/cloud-jwt/ci-sign.sh
 
     - name: Test - Run C++ integration test in the Cloud

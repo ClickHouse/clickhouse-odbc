@@ -17,11 +17,13 @@ expires_in=$2
 issuer="https://github.com/ClickHouse/clickhouse-odbc"
 audience="clickhouse-odbc-ci"
 subject="odbc_ci"
-key_id="odbc-ci-1"
 
 b64url() {
     openssl base64 -A | tr '+/' '-_' | tr -d '=\r\n'
 }
+
+# The key ID comes from the public key, as in the README, so a new key needs no change here.
+key_id=$(openssl pkey -in "$key" -pubout -outform DER | openssl dgst -sha256 -binary | b64url | cut -c1-16)
 
 now=$(date +%s)
 exp=$((now + expires_in))
