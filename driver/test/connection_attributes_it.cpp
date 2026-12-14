@@ -235,8 +235,8 @@ protected:
 
     // StringLength is the length of the value in bytes. For a Unicode application and an ANSI driver, unixODBC converts
     // StringLength characters of the value, not bytes (DriverManager/SQLSetConnectAttrW.c), and then gives the driver
-    // the correct length. The null characters after the value make the buffer as long as that read. SQL_NTS is not an
-    // alternative: the Unicode driver rejects it (#714).
+    // StringLength / sizeof(SQLWCHAR) as the length. The null characters after the value make the buffer as long as
+    // that read. SQL_NTS is not an alternative: the Unicode driver rejects it (#714).
     void setCurrentCatalog(const std::string & catalog)
     {
         auto value = fromUTF8<PTChar>(catalog);
