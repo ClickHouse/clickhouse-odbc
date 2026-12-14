@@ -12,6 +12,7 @@
 #include <string>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -369,19 +370,29 @@ TEST_F(ResetConnectionTest, PooledConnectionHasTheAttributesOfTheConnect)
     disconnect();
     renew_handle();
 
-    // A connection with another connection string cannot get the pooled connection. Without pooling, the driver closed
-    // the connection of the first user, and this connection can get its memory: then the checks below fail.
-    SQLHDBC other_dbc = nullptr;
-    ODBC_CALL_ON_ENV_THROW(henv, SQLAllocHandle(SQL_HANDLE_DBC, henv, &other_dbc));
-    auto free_dbc = [](SQLHDBC dbc) {
-        SQLDisconnect(dbc);
-        SQLFreeHandle(SQL_HANDLE_DBC, dbc);
-    };
-    const auto other_dbc_cleanup = std::unique_ptr<void, decltype(free_dbc)>(other_dbc, free_dbc);
+    // Connections with another connection string cannot get the pooled connection. Without pooling, the driver freed
+    // the connection of the first user, and a new connection can get the same handle by chance: these connections
+    // make it unlikely that the second user gets it (one connection was not enough).
+    struct Connections
+    {
+        std::vector<SQLHDBC> handles;
+        ~Connections()
+        {
+            for (const auto dbc : handles) {
+                SQLDisconnect(dbc);
+                SQLFreeHandle(SQL_HANDLE_DBC, dbc);
+            }
+        }
+    } others;
     auto other_connection_string = fromUTF8<PTChar>("DSN=" + dsn + ";ClientName=PooledConnectionTestOther");
-    ODBC_CALL_ON_DBC_THROW(other_dbc, SQLDriverConnect(other_dbc, NULL, ptcharCast(other_connection_string.data()),
-        SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT));
-    EXPECT_NE(driverConnection(other_dbc), first_driver_dbc);
+    for (int i = 0; i < 8; ++i) {
+        SQLHDBC other_dbc = nullptr;
+        ODBC_CALL_ON_ENV_THROW(henv, SQLAllocHandle(SQL_HANDLE_DBC, henv, &other_dbc));
+        others.handles.push_back(other_dbc);
+        ODBC_CALL_ON_DBC_THROW(other_dbc, SQLDriverConnect(other_dbc, NULL, ptcharCast(other_connection_string.data()),
+            SQL_NTS, NULL, 0, NULL, SQL_DRIVER_NOPROMPT));
+        EXPECT_NE(driverConnection(other_dbc), first_driver_dbc) << "A new connection got the handle of the first user";
+    }
 
     // The second user.
     connect(pooled_connection_string);
