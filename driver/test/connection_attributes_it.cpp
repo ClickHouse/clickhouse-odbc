@@ -233,11 +233,17 @@ protected:
 #endif
     }
 
+    // StringLength is the length of the value in bytes. For a Unicode application and an ANSI driver, unixODBC converts
+    // StringLength characters of the value, not bytes (DriverManager/SQLSetConnectAttrW.c), and then gives the driver
+    // the correct length. The null characters after the value make the buffer as long as that read. SQL_NTS is not an
+    // alternative: the Unicode driver rejects it (#714).
     void setCurrentCatalog(const std::string & catalog)
     {
         auto value = fromUTF8<PTChar>(catalog);
+        const auto length_in_bytes = value.size() * sizeof(PTChar);
+        value.resize(length_in_bytes);
         ODBC_CALL_ON_DBC_THROW(hdbc, SQLSetConnectAttr(
-            hdbc, SQL_ATTR_CURRENT_CATALOG, value.data(), static_cast<SQLINTEGER>(value.size() * sizeof(PTChar))));
+            hdbc, SQL_ATTR_CURRENT_CATALOG, value.data(), static_cast<SQLINTEGER>(length_in_bytes)));
     }
 
     void disconnect()
