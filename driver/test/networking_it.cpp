@@ -995,6 +995,67 @@ TEST_F(NetworkingOAuthTest, RejectedJwtIsRenewedOnlyOnce)
 }
 
 /**
+ * The server rejects the new JWT too. The driver does not send the read a third time, and it
+ * forgets the second JWT as well: the next statement gets a new one.
+ */
+TEST_F(NetworkingOAuthTest, JwtThatIsRejectedAgainIsForgotten)
+{
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-2"));
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-3"));
+    server.pushResponse(makeExpiredJwtResponse());
+    server.pushResponse(makeExpiredJwtResponse());
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+    EXPECT_TRUE(diag.starts_with("1:[28000][1]HTTP status code: 403")) << diag;
+    EXPECT_EQ(server.requests().size(), 2);
+    EXPECT_EQ(token_exchange.requests().size(), 2);
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    const auto requests = server.requests();
+    ASSERT_EQ(requests.size(), 3);
+    EXPECT_TRUE(hasHeader(requests[0], "Authorization: Bearer jwt-1")) << requests[0].headers;
+    EXPECT_TRUE(hasHeader(requests[1], "Authorization: Bearer jwt-2")) << requests[1].headers;
+    EXPECT_TRUE(hasHeader(requests[2], "Authorization: Bearer jwt-3")) << requests[2].headers;
+    EXPECT_EQ(token_exchange.requests().size(), 3);
+}
+
+/**
+ * A proxy in front of the server can reject the JWT with HTTP status 401 or 403, without the
+ * X-ClickHouse-Exception-Code header. The driver forgets the JWT, so that the next statement gets a
+ * new one. It does not send the request again: without an exception code of the server, it does
+ * not know if the query started.
+ */
+TEST_F(NetworkingOAuthTest, JwtRejectedWithoutAnExceptionCodeIsForgotten)
+{
+    for (const std::string status : {"401 Unauthorized", "403 Forbidden"}) {
+        SCOPED_TRACE(status);
+        token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
+        token_exchange.pushResponse(makeTokenExchangeResponse("jwt-2"));
+        const std::string body = "Unauthorized\n";
+        const std::string response = "HTTP/1.1 " + status + "\r\n"
+            "Connection: Keep-Alive\r\n"
+            "Content-Type: text/plain\r\n"
+            "Content-Length: " + std::to_string(body.size()) + "\r\n"
+            "\r\n" + body;
+        server.pushResponse({response.begin(), response.end()});
+        const auto exchanges_before = token_exchange.requests().size();
+        connectWithOAuth("OAuthAccessToken=access-1;");
+        const auto requests_before = server.requests().size();
+
+        const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+        EXPECT_TRUE(diag.starts_with("1:[HY000][1]HTTP status code: " + status.substr(0, 3))) << diag;
+        EXPECT_EQ(server.requests().size(), requests_before + 1);
+        EXPECT_EQ(token_exchange.requests().size(), exchanges_before + 1);
+
+        ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+        EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer jwt-2")) << server.requests().back().headers;
+        EXPECT_EQ(token_exchange.requests().size(), exchanges_before + 2);
+    }
+}
+
+/**
  * Other server errors are not retried, and keep the JWT.
  */
 TEST_F(NetworkingOAuthTest, OtherServerErrorsAreNotRetried)
