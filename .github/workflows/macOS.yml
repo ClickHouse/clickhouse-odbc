@@ -203,6 +203,10 @@ jobs:
         UsageCount = 1
         EOF
 
+        # The same with the connection pooling of unixODBC, for the Cloud tests.
+        awk '{ print } /^\[ODBC\]$/ { print "Pooling   = Yes" } /^\[ClickHouse ODBC Driver / { print "CPTimeout  = 120" }' \
+          $ODBCSYSINI/.odbcinst.ini > $ODBCSYSINI/.odbcinst-pooling.ini
+
         cat > $ODBCSYSINI/.odbc.ini <<-EOF
         [ODBC]
         Trace     = 0
@@ -297,7 +301,24 @@ jobs:
       run: |
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
-    - name: Test - Run C++ integration tests in the Cloud
+    # The Cloud tests of the ANSI driver run with the connection pooling of unixODBC, as in Linux.yml (see the comment
+    # there for the Unicode driver and the excluded tests).
+    - name: Test - Run C++ integration tests in the Cloud, with connection pooling (ANSI driver)
+      timeout-minutes: 30
+      working-directory: ${{ github.workspace }}/build
+      if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
+      env:
+        DSN: "ClickHouse DSN (ANSI)"
+        ODBCSYSINI: ""  # Must be set for `ODBCINSTINI` and `ODBCINI` to work
+        ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst-pooling.ini
+        ODBCINI: ${{ github.workspace }}/run/.odbc.ini
+        CH_ODBC_TEST_CONNECTION_POOLING: "1"
+        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT:ConnectionAttributes/OdbcVersionTest.*:ConnectionAttributes/MetadataIdTest.SetThenGet/*BeforeConnect:ResetConnectionTest.RestoresTheAttributesSetBeforeTheConnect
+      run: |
+        bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
+          "ClickHouse AWS ANSI ZSTD"
+
+    - name: Test - Run C++ integration tests in the Cloud (Unicode driver)
       timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
@@ -309,7 +330,7 @@ jobs:
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT
       run: |
         bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
-          "ClickHouse AWS ANSI ZSTD" "ClickHouse AWS Unicode ZSTD"
+          "ClickHouse AWS Unicode ZSTD"
 
     - name: Test - Run C++ TLS integration tests
       working-directory: ${{ github.workspace }}/build
