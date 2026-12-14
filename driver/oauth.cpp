@@ -61,16 +61,20 @@ std::string toLower(std::string value) {
     return value;
 }
 
-// True for an IPv4 address in 127.0.0.0/8, in dotted-decimal notation.
+// True for an IPv4 address in 127.0.0.0/8, in dotted-decimal notation. A number with a leading zero
+// is not dotted-decimal: curl reads 127.08.0.1 as a host name, and some resolvers read 0177 as octal.
 bool isIPv4Loopback(const std::string & host) {
     int octets = 0;
     std::size_t i = 0;
     while (i < host.size()) {
+        const auto first_digit = i;
         std::size_t digits = 0;
         unsigned value = 0;
         for (; i < host.size() && host[i] >= '0' && host[i] <= '9' && digits < 3; ++i, ++digits)
             value = value * 10 + static_cast<unsigned>(host[i] - '0');
         if (digits == 0 || value > 255 || (octets == 0 && value != 127))
+            return false;
+        if (digits > 1 && host[first_digit] == '0')
             return false;
         ++octets;
         if (i == host.size())

@@ -164,6 +164,7 @@ TEST_F(ConnectionConfigurationTest, OAuthRefusesHttpToOtherHosts) {
         "Driver=x;Server=abc.us-east-1.aws.clickhouse.cloud;Port=8123;OAuthAccessToken=a",
         "Driver=x;Server=clickhouse.example.com;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
         "Driver=x;Url=http://127.0.0.1.example.com:8123;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
+        "Driver=x;Url=http://127.08.0.1:8123;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
         "Driver=x;Url=ftp://localhost:8123;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
     }) {
         try {

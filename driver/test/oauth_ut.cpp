@@ -121,6 +121,14 @@ TEST(OAuthEndpoints, KnowsLoopbackHosts) {
         EXPECT_TRUE(OAuth::isLoopbackHost(host)) << host;
     for (const std::string host : {"", "localhost.example.com", "::2", "0.0.0.0", "128.0.0.1", "127.0.0", "127.0.0.1.example.com", "example.com"})
         EXPECT_FALSE(OAuth::isLoopbackHost(host)) << host;
+
+    // A leading zero is not dotted-decimal notation. curl reads 127.08.0.1 as a host name, and a
+    // leading zero can also mean octal: 0177.0.0.1 is 127.0.0.1 for some resolvers.
+    for (const std::string host : {"127.08.0.1", "127.0.0.01", "0127.0.0.1", "127.000.0.1", "127.0.00.1", "00.0.0.1"})
+        EXPECT_FALSE(OAuth::isLoopbackHost(host)) << host;
+    EXPECT_TRUE(OAuth::isLoopbackHost("127.0.0.0"));
+    EXPECT_TRUE(OAuth::isLoopbackHost("127.100.0.10"));
+    EXPECT_FALSE(OAuth::isAllowedEndpointUrl("http://127.08.0.1/token"));
 }
 
 TEST(OAuthEndpoints, LoggableUrlHasNoCredentials) {
