@@ -232,6 +232,7 @@ function (declare_odbc_test_targets libname UNICODE)
         descriptors_it.cpp
         api_errors_it.cpp
         utf_conversion_it.cpp
+        cloud_jwt_it.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)

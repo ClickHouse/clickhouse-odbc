@@ -39,6 +39,7 @@ jobs:
 
     env:
       CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
+      JWT_TESTS_ENABLED: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY != '' }}
       # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
       # (test/run_cloud_tests.*).
       CLOUD_TEST_SHARDS: 8
@@ -297,6 +298,14 @@ jobs:
       run: |
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
+    - name: Sign the JWTs for the Cloud tests
+      id: jwt
+      if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && env.JWT_TESTS_ENABLED == 'true' }}
+      env:
+        CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY }}
+        CLOUD_HOST: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}
+      run: bash ../source/test/cloud-jwt/ci-sign.sh
+
     - name: Test - Run C++ integration tests in the Cloud
       timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
@@ -307,6 +316,8 @@ jobs:
         ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst.ini
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT
+        CLICKHOUSE_ODBC_TEST_JWT: ${{ steps.jwt.outputs.token }}
+        CLICKHOUSE_ODBC_TEST_JWT_EXPIRED: ${{ steps.jwt.outputs.expired_token }}
       run: |
         bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
           "ClickHouse AWS ANSI ZSTD" "ClickHouse AWS Unicode ZSTD"
