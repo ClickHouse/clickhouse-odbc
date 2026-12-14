@@ -34,7 +34,7 @@ SELECT hostName(), name FROM clusterAllReplicas(default, system.user_directories
 
 The token claims are in `sign-jwt.sh`. The user name of the token starts with `JWT::odbc_ci`, from `sub`. `iat` is required. Without it the login fails with code 516.
 
-The key ID (`kid`) of a key is the first 16 characters of the base64url SHA-256 of its public key in DER. `sign-jwt.sh` computes it from the private key, and the command below writes the same ID into `jwks.json`.
+The key ID (`kid`) of a key is the first 16 characters of the base64url SHA-256 of its public key in DER. `sign-jwt.sh` computes it from the private key, and the command below writes the same ID into `jwk.json`.
 
 ## Make a key
 
@@ -54,8 +54,8 @@ Add `jwt_ci.key` as the repo secret `CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY`, the 
 1. Make a new key.
 2. Add its entry to `jwks.json` next to the old one, and merge it with a merge commit.
 3. Point the JWKS URL to that commit and wait until every replica has restarted.
-4. Replace the repo secret with the new key. The next run signs with it.
-5. Remove the old entry from `jwks.json`, merge it, and point the URL to that commit.
+4. Replace the repo secret with the new key. Runs queued after that sign with it.
+5. Once a new run passes and the runs queued before the swap have finished, remove the old entry from `jwks.json`, merge it, and point the URL to that commit.
 
 ## Troubleshooting
 
