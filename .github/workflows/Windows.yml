@@ -182,7 +182,6 @@ jobs:
         "Driver"="$escapedDriverDir\\clickhouseodbc.dll"
         "Setup"="$escapedDriverDir\\clickhouseodbc.dll"
         "DriverODBCVer"="03.80"
-        "CPTimeout"="120"
         "ConnectFunctions"="YYN"
         "APILevel"="1"
         "SQLLevel"="1"
@@ -193,7 +192,6 @@ jobs:
         "Driver"="$escapedDriverDir\\clickhouseodbcw.dll"
         "Setup"="$escapedDriverDir\\clickhouseodbcw.dll"
         "DriverODBCVer"="03.80"
-        "CPTimeout"="120"
         "ConnectFunctions"="YYN"
         "APILevel"="1"
         "SQLLevel"="1"
@@ -335,9 +333,11 @@ jobs:
       run: |
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
-    # The Cloud tests run with the connection pooling of the Driver Manager (`CPTimeout` of the drivers above); the local
-    # tests run without it, so that each test connects. With CH_ODBC_TEST_CONNECTION_POOLING, the test programs enable
-    # pooling and are an ODBC 3.80 application (driver/test/gtest_main.cpp, client_test_base.h).
+    # The Cloud tests run with the connection pooling of the Driver Manager. With CH_ODBC_TEST_CONNECTION_POOLING, the
+    # test programs enable pooling and are an ODBC 3.80 application (driver/test/gtest_main.cpp, client_test_base.h).
+    # The Driver Manager pools the connections of a driver that has `CPTimeout`: this step sets it for the drivers and
+    # removes it at the end, so that the other steps run without pooling (the local tests, and pyodbc, which enables
+    # pooling by default).
     - name: Test - Run C++ integration test in the Cloud, with connection pooling
       timeout-minutes: 30
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && matrix.architecture == 'x64' }}
@@ -346,8 +346,22 @@ jobs:
         CH_ODBC_TEST_CONNECTION_POOLING: "1"
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT
       run: |
-        & "${{ github.workspace }}\source\test\run_cloud_tests.ps1" -Shards ([int]$env:CLOUD_TEST_SHARDS) `
-          -BinDir "driver\test\${{ matrix.build_type }}" -Dsns "ClickHouse AWS ANSI ZSTD", "ClickHouse AWS Unicode ZSTD"
+        $drivers = "ClickHouse ODBC Driver (ANSI)", "ClickHouse ODBC Driver (Unicode)"
+        foreach ($driver in $drivers) {
+          reg add "HKLM\SOFTWARE\ODBC\ODBCINST.INI\$driver" /v CPTimeout /t REG_SZ /d 120 /f
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+        try {
+          & "${{ github.workspace }}\source\test\run_cloud_tests.ps1" -Shards ([int]$env:CLOUD_TEST_SHARDS) `
+            -BinDir "driver\test\${{ matrix.build_type }}" -Dsns "ClickHouse AWS ANSI ZSTD", "ClickHouse AWS Unicode ZSTD"
+          $status = $LASTEXITCODE
+        }
+        finally {
+          foreach ($driver in $drivers) {
+            reg delete "HKLM\SOFTWARE\ODBC\ODBCINST.INI\$driver" /v CPTimeout /f
+          }
+        }
+        exit $status
 
     - name: Prepare Pythons dependencies
       if: ${{ matrix.architecture == 'x64' }}

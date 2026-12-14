@@ -49,6 +49,8 @@ jobs:
       # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
       # (test/run_cloud_tests.*).
       CLOUD_TEST_SHARDS: 8
+      # The Cloud tests that run without the connection pooling of unixODBC (see the Cloud test steps).
+      CLOUD_TESTS_NOT_POOLED: ConnectionAttributes/OdbcVersionTest.ReachesTheDriver/Odbc2:ConnectionAttributes/OdbcVersionTest.ReachesTheDriver/Odbc3:ConnectionAttributes/MetadataIdTest.SetThenGet/*BeforeConnect:ResetConnectionTest.RestoresTheAttributesSetBeforeTheConnect
       TEST_DATABASE: ''
       LLVM_VERSION: 18
       # The server image tag that test/docker-compose.yml starts.
@@ -398,15 +400,18 @@ jobs:
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
     # The Cloud tests of the ANSI driver run with the connection pooling of unixODBC; the local tests run without it, so
-    # that each test connects. CH_ODBC_TEST_CONNECTION_POOLING makes the tests an ODBC 3.80 application, the only kind
-    # to which unixODBC sends SQL_ATTR_RESET_CONNECTION when a connection goes back to the pool. The bundled unixODBC
-    # (2.3.11), which the tests link, sends it only through SQLSetConnectAttr, which the Unicode driver does not export
-    # (only SQLSetConnectAttrW): with pooling, the attributes that a test sets would stay on the connection for the next
-    # test. So the Unicode driver runs without pooling. The pool of unixODBC matches a connection by the DSN, user and
-    # password (or the connection string) only:
-    # - the tests of SQL_ATTR_ODBC_VERSION can get a connection of an environment with another ODBC version;
-    # - for a pooled connection, unixODBC does not send the attributes set before the connect to the driver.
+    # that each test connects. CH_ODBC_TEST_CONNECTION_POOLING makes the tests an ODBC 3.80 application: when a
+    # connection goes back to the pool, unixODBC sends SQL_ATTR_RESET_CONNECTION to the driver only if an ODBC 3.80
+    # environment opened the connection. The bundled unixODBC (2.3.11), which the tests link, sends it only through
+    # SQLSetConnectAttr, which the Unicode driver does not export (only SQLSetConnectAttrW): with pooling, the attributes
+    # that a test sets would stay on the connection for the next test. So the Unicode driver runs without pooling.
+    # The pooled run leaves out these tests (CLOUD_TESTS_NOT_POOLED), and a later step runs them without pooling:
+    # - the tests of an ODBC 2 or an ODBC 3 environment: the pool of unixODBC ignores the ODBC version of the
+    #   environment, and unixODBC never resets a connection that such an environment opened;
+    # - the tests of the attributes set before the connect: for a pooled connection, unixODBC does not send them to the
+    #   driver.
     - name: Test - Run C++ integration tests in the Cloud, with connection pooling (ANSI driver)
+      id: cloud-tests-pooled
       timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
@@ -416,15 +421,17 @@ jobs:
         ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst-pooling.ini
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
         CH_ODBC_TEST_CONNECTION_POOLING: "1"
-        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT:ConnectionAttributes/OdbcVersionTest.*:ConnectionAttributes/MetadataIdTest.SetThenGet/*BeforeConnect:ResetConnectionTest.RestoresTheAttributesSetBeforeTheConnect
+        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT:${{ env.CLOUD_TESTS_NOT_POOLED }}
       run: |
         bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
           "ClickHouse AWS ANSI ZSTD"
 
+    # This step and the next one run also when a Cloud test step before them failed.
     - name: Test - Run C++ integration tests in the Cloud (Unicode driver)
+      id: cloud-tests-unicode
       timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
-      if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
+      if: ${{ (success() || steps.cloud-tests-pooled.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
       env:
         DSN: "ClickHouse DSN (ANSI)"
         ODBCSYSINI: ""  # Must be set for `ODBCINSTINI` and `ODBCINI` to work
@@ -434,6 +441,19 @@ jobs:
       run: |
         bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
           "ClickHouse AWS Unicode ZSTD"
+
+    - name: Test - Run C++ integration tests in the Cloud that need a connection without pooling (ANSI driver)
+      timeout-minutes: 30
+      working-directory: ${{ github.workspace }}/build
+      if: ${{ (success() || steps.cloud-tests-pooled.outcome == 'failure' || steps.cloud-tests-unicode.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
+      env:
+        DSN: "ClickHouse DSN (ANSI)"
+        ODBCSYSINI: ""  # Must be set for `ODBCINSTINI` and `ODBCINI` to work
+        ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst.ini
+        ODBCINI: ${{ github.workspace }}/run/.odbc.ini
+        GTEST_FILTER: ${{ env.CLOUD_TESTS_NOT_POOLED }}
+      run: |
+        bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" 1 driver/test "ClickHouse AWS ANSI ZSTD"
 
     - name: Prepare Python dependencies
       working-directory: source/test

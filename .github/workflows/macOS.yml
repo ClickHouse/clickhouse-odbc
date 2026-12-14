@@ -42,6 +42,8 @@ jobs:
       # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
       # (test/run_cloud_tests.*).
       CLOUD_TEST_SHARDS: 8
+      # The Cloud tests that run without the connection pooling of unixODBC (see the Cloud test steps of Linux.yml).
+      CLOUD_TESTS_NOT_POOLED: ConnectionAttributes/OdbcVersionTest.ReachesTheDriver/Odbc2:ConnectionAttributes/OdbcVersionTest.ReachesTheDriver/Odbc3:ConnectionAttributes/MetadataIdTest.SetThenGet/*BeforeConnect:ResetConnectionTest.RestoresTheAttributesSetBeforeTheConnect
 
     strategy:
       fail-fast: false
@@ -302,8 +304,9 @@ jobs:
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
     # The Cloud tests of the ANSI driver run with the connection pooling of unixODBC, as in Linux.yml (see the comment
-    # there for the Unicode driver and the excluded tests).
+    # there for the Unicode driver and the tests that run without pooling).
     - name: Test - Run C++ integration tests in the Cloud, with connection pooling (ANSI driver)
+      id: cloud-tests-pooled
       timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
@@ -313,15 +316,17 @@ jobs:
         ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst-pooling.ini
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
         CH_ODBC_TEST_CONNECTION_POOLING: "1"
-        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT:ConnectionAttributes/OdbcVersionTest.*:ConnectionAttributes/MetadataIdTest.SetThenGet/*BeforeConnect:ResetConnectionTest.RestoresTheAttributesSetBeforeTheConnect
+        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT:${{ env.CLOUD_TESTS_NOT_POOLED }}
       run: |
         bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
           "ClickHouse AWS ANSI ZSTD"
 
+    # This step and the next one run also when a Cloud test step before them failed.
     - name: Test - Run C++ integration tests in the Cloud (Unicode driver)
+      id: cloud-tests-unicode
       timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
-      if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
+      if: ${{ (success() || steps.cloud-tests-pooled.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
       env:
         DSN: "ClickHouse DSN (ANSI)"
         ODBCSYSINI: ""  # Must be set for `ODBCINSTINI` and `ODBCINI` to work
@@ -331,6 +336,19 @@ jobs:
       run: |
         bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
           "ClickHouse AWS Unicode ZSTD"
+
+    - name: Test - Run C++ integration tests in the Cloud that need a connection without pooling (ANSI driver)
+      timeout-minutes: 30
+      working-directory: ${{ github.workspace }}/build
+      if: ${{ (success() || steps.cloud-tests-pooled.outcome == 'failure' || steps.cloud-tests-unicode.outcome == 'failure') && env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
+      env:
+        DSN: "ClickHouse DSN (ANSI)"
+        ODBCSYSINI: ""  # Must be set for `ODBCINSTINI` and `ODBCINI` to work
+        ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst.ini
+        ODBCINI: ${{ github.workspace }}/run/.odbc.ini
+        GTEST_FILTER: ${{ env.CLOUD_TESTS_NOT_POOLED }}
+      run: |
+        bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" 1 driver/test "ClickHouse AWS ANSI ZSTD"
 
     - name: Test - Run C++ TLS integration tests
       working-directory: ${{ github.workspace }}/build
