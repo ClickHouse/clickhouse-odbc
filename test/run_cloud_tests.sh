@@ -41,6 +41,8 @@ for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-o
                     failed=1
                 fi
             fi
+            # TLSHandshakeTest (driver/test/tls_handshake_it.cpp) writes a PQ-TLS line for each handshake.
+            grep -h '^PQ-TLS ' "$log" || true
         done
         echo "$program, $dsn: $((SECONDS - start)) s for $shards shards"
     done
