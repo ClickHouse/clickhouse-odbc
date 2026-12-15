@@ -162,12 +162,37 @@ negotiates, see
   matter. From version 1.6.0, this is OpenSSL 3.5. Earlier versions include an older OpenSSL with no post-quantum
   groups. If the `OPENSSL_CONF` environment variable is set, the driver reads the OpenSSL configuration file that it
   names. If not, the driver reads `/etc/ssl/openssl.cnf`. If that file has no `Groups` setting, the driver offers
-  `X25519MLKEM768` first. With a server that does not support `X25519MLKEM768`, it uses a classical group. A `Groups`
-  setting replaces the groups that the driver offers. The file of a Linux distribution can set it: for example, on
-  Rocky Linux 9.9 the default crypto policy sets only classical groups. To connect only with `X25519MLKEM768`, set
-  `OPENSSL_CONF` to the file in
-  [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it).
-  `OPENSSL_CONF` also applies to the other OpenSSL libraries in the application, not only to the driver.
+  `X25519MLKEM768` first. With a server that supports a classical group but not `X25519MLKEM768`, it uses that
+  classical group. Of the hybrid groups, the driver offers only `X25519MLKEM768` by default. With a server that
+  supports only another hybrid group, for example `SecP256r1MLKEM768` or `SecP384r1MLKEM1024`, the TLS handshake
+  fails.
+
+  A `Groups` setting replaces the groups that the driver offers. The file of a Linux distribution can set it: for
+  example, on Rocky Linux 9.9 the default crypto policy sets only classical groups. The file in
+  [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)
+  shows where the setting goes. In a `Groups` setting, `DEFAULT` is the list of groups that the driver offers with no
+  `Groups` setting. With `Groups = DEFAULT`, the driver offers `X25519MLKEM768` and the default classical groups. To
+  add a group, put it after `DEFAULT`. For example, for a server that supports only `SecP384r1MLKEM1024`, set
+  `Groups = DEFAULT:SecP384r1MLKEM1024`. For the post-quantum key exchange with a ClickHouse server in its default
+  configuration, a list without `DEFAULT` must include `X25519MLKEM768`. To also connect to a server with only
+  classical groups, the list must include one of them, for example `X25519`, `P-256` or `P-384`. With the list
+  `X25519MLKEM768:X25519`, a server that supports TLS 1.3 and only `P-256` or `P-384` refuses the connection. If a
+  `Groups` setting names a group that the bundled OpenSSL does not know, the driver ignores the setting and gives no
+  error. It then offers its default groups. So, with a misspelled group name in the file of "How to require it", the
+  driver can connect with a classical group.
+
+  When `OPENSSL_CONF` names the file in
+  [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it),
+  the driver offers no group other than `X25519MLKEM768`. A connection to a server that supports TLS 1.3 but not
+  `X25519MLKEM768` then fails with SQLSTATE `HY000` and the message `TLS connect error: ... handshake failure`. The
+  driver ignores the `MinProtocol` line of the file and also accepts TLS 1.2. With a server that supports only
+  TLS 1.2, it can then connect with an RSA or DHE key exchange, which is not post-quantum. `OPENSSL_CONF` also applies
+  to the other OpenSSL libraries in the application, not only to the driver.
+
+  By default, `SQLConnect` and `SQLDriverConnect` do not open a connection to the server. The first call that sends a
+  query returns the TLS error. Examples are `SQLExecDirect`, `SQLExecute`, `SQLNumResultCols` after `SQLPrepare`,
+  `SQLTables`, `SQLColumns`, and `SQLGetInfo` with `SQL_DBMS_VER`. If the DSN or the connection string sets
+  `VerifyConnectionEarly=on`, `SQLConnect` or `SQLDriverConnect` returns the error.
 - **macOS:** The driver uses the same bundled OpenSSL as on Linux, not the TLS stack of macOS. The text for Linux
   applies.
 - **Windows:** The driver uses the TLS stack of Windows (Schannel), so the configuration of Windows sets the groups.
