@@ -171,9 +171,12 @@ negotiates, see
   example, on Rocky Linux 9.9 the default crypto policy sets only classical groups. The file in
   [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)
   shows where the setting goes. In a `Groups` setting, include `X25519MLKEM768` for the post-quantum key exchange.
-  Also include a classical group, for example `X25519`, to connect to a server without `X25519MLKEM768`. In a `Groups`
-  setting, `DEFAULT` is the list of groups that the driver offers with no `Groups` setting. For a server that supports
-  only another hybrid group, add that group after `DEFAULT`, for example `Groups = DEFAULT:SecP384r1MLKEM1024`.
+  To also connect to a server without `X25519MLKEM768`, include the classical groups that the server supports, for
+  example `X25519`, `P-256` and `P-384`. An example is `Groups = X25519MLKEM768:X25519:P-256:P-384`. With a list that
+  has `X25519` as its only classical group, the TLS handshake fails with a server that supports only `P-256` or
+  `P-384`. In a `Groups` setting, `DEFAULT` is the list of groups that the driver offers with no `Groups` setting. For
+  a server that supports only another hybrid group, add that group after `DEFAULT`, for example
+  `Groups = DEFAULT:SecP384r1MLKEM1024`.
 
   When `OPENSSL_CONF` names the file in
   [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it),
