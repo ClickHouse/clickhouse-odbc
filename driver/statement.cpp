@@ -324,8 +324,12 @@ void Statement::extractParametersinfo() {
             ++i;
             type = DB::TokenType::At;
         }
+        else if (type == DB::TokenType::DoubleAt) {
+            // "@@name" is a MySQL-style global variable of the server (for example @@version), not a marker.
+            continue;
+        }
 
-        if (type == DB::TokenType::At || type == DB::TokenType::DoubleAt) {
+        if (type == DB::TokenType::At) {
             param_info.name = '@';
             for (std::size_t j = i + 1; j < query.size(); ++j) {
                 const auto jcurr = static_cast<unsigned char>(query[j]);
