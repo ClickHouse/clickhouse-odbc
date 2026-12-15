@@ -171,12 +171,14 @@ negotiates, see
   example, on Rocky Linux 9.9 the default crypto policy sets only classical groups. The file in
   [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it)
   shows where the setting goes. In a `Groups` setting, `DEFAULT` is the list of groups that the driver offers with no
-  `Groups` setting. With `Groups = DEFAULT`, the driver offers `X25519MLKEM768` and its classical groups. To add a
-  group, put it after `DEFAULT`. For example, for a server that supports only another hybrid group, set
-  `Groups = DEFAULT:SecP384r1MLKEM1024`. A list without `DEFAULT` must include `X25519MLKEM768` for the post-quantum
-  key exchange. To also connect to a server without `X25519MLKEM768`, the list must include the classical groups that
-  the server supports. Examples are `X25519`, `P-256` and `P-384`. With the list `X25519MLKEM768:X25519`, a server
-  that supports TLS 1.3 and only `P-256` or `P-384` refuses the connection.
+  `Groups` setting. With `Groups = DEFAULT`, the driver offers `X25519MLKEM768` and the default classical groups. To
+  add a group, put it after `DEFAULT`. For example, for a server that supports only `SecP384r1MLKEM1024`, set
+  `Groups = DEFAULT:SecP384r1MLKEM1024`. For the post-quantum key exchange with ClickHouse, a list without `DEFAULT`
+  must include `X25519MLKEM768`. To also connect to a server without `X25519MLKEM768`, the list must include a
+  classical group that the server supports, for example `X25519`, `P-256` or `P-384`. With the list
+  `X25519MLKEM768:X25519`, a server that supports TLS 1.3 and only `P-256` or `P-384` refuses the connection. If a
+  `Groups` setting names a group that the bundled OpenSSL does not know, the driver ignores the setting and gives no
+  error. It then offers its default groups.
 
   When `OPENSSL_CONF` names the file in
   [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it),
