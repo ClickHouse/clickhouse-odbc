@@ -4,6 +4,41 @@ The release notes of the ClickHouse ODBC driver, newest first. Each section is t
 text of the [GitHub Release](https://github.com/ClickHouse/clickhouse-odbc/releases)
 of that version. Only the heading levels are changed.
 
+## [v1.7.0](https://github.com/ClickHouse/clickhouse-odbc/releases/tag/v1.7.0) - 2026-12-15
+
+This release removes the ICU dependency: all platforms now use the same small UTF-8/UTF-16 converter, and the driver libraries on Linux and macOS are about 31 MB smaller. It finds parameter markers with the lexer of the ClickHouse server, resets a pooled connection when the Driver Manager asks for it, and fixes the text of `Float32` and `Float64` values and parameters. It updates the bundled curl to 8.23.0 and OpenSSL to 3.5.10. Versions no longer have the date as a fourth part.
+
+> [!IMPORTANT]
+> - The version has no date anymore. `SQLGetInfo(SQL_DRIVER_VER)` and the User-Agent change from `1.6.0.20261116` to `1.7.0`, the Windows file version changes from `1.6.0.10492` to `1.7.0.0`, and the tags change from `vX.Y.Z.YYYYMMDD` to `vX.Y.Z` (`vX.Y.Z-beta.N` for a beta).
+> - On Linux and macOS, the driver no longer removes a leading U+FEFF (byte order mark) from text values, parameters, column names and query text. The Windows driver already kept it.
+> - Bound `SQL_C_DOUBLE` and `SQL_C_FLOAT` parameters are now sent with all their digits, for example `1e-07` instead of `0.000000`.
+> - A `?` or an `@name` in a comment, a back-quoted name or a heredoc is no longer a parameter marker. The driver sends it to the server unchanged, and `SQLNumParams` does not count it.
+> - With Driver Manager connection pooling, the next user of a pooled connection gets the database that the connection started with, not the database that the previous user set.
+
+### Fixed bugs:
+
+- Send bound `SQL_C_DOUBLE` and `SQL_C_FLOAT` parameters with the shortest text that gives the same value. Before, they were sent with 6 decimal places, so `1e-7` was stored as `0`. Reading a `Float32` or `Float64` value as text with `RowBinaryWithNamesAndTypes` is fixed in the same way https://github.com/ClickHouse/clickhouse-odbc/issues/632
+- Keep all digits when a `Float32` or `Float64` value is read as `SQL_C_NUMERIC` with a scale above 6. Before, `1e-7` at scale 9 gave `0`, now it gives `0.000000100`. The fractional digits are now truncated, not rounded to 6 decimals first: `0.9999999` at scale 0 was `1`, now it is `0`, as with `ODBCDriver2` https://github.com/ClickHouse/clickhouse-odbc/issues/632
+- Return U+FFFD for text that is not valid UTF-8 or UTF-16 on Windows, as on the other platforms. Before, `SQLGetData` as `SQL_C_WCHAR` failed with "bad conversion" https://github.com/ClickHouse/clickhouse-odbc/issues/461
+- Keep a leading U+FEFF in text values and parameters on Linux and macOS. Before, the driver removed it with no error https://github.com/ClickHouse/clickhouse-odbc/issues/656
+- Do not take a `?` or an `@name` in a back-quoted name, a heredoc, a comment, or a string that holds the other quote character (for example `'a"b ?'`) as a parameter marker. The driver now finds the markers with a copy of the lexer of the ClickHouse server, so it reads the query as the server does https://github.com/ClickHouse/clickhouse-odbc/issues/654
+- Send `@@name` variables, for example `SELECT @@version`, to the server. Before, the driver failed with `42000` before it sent the query https://github.com/ClickHouse/clickhouse-odbc/issues/790
+- Reset the database and `SQL_ATTR_METADATA_ID` to the values that the connection started with on `SQL_ATTR_RESET_CONNECTION`. Before, the driver returned `SQL_ERROR`, and the next user of a pooled connection ran its queries in the database of the previous user https://github.com/ClickHouse/clickhouse-odbc/issues/748
+- Mask the password of a `Url` value in the driver log. Before, the log showed it when `Url` was set in both the DSN and the connection string https://github.com/ClickHouse/clickhouse-odbc/pull/789
+
+### Other changes:
+
+- Remove the ICU dependency. All platforms now use the same UTF-8/UTF-16 converter. The driver libraries on Linux and macOS are about 31 MB smaller https://github.com/ClickHouse/clickhouse-odbc/issues/661
+- Update the bundled curl from 8.19.0 to 8.23.0 https://github.com/ClickHouse/clickhouse-odbc/pull/663
+- Update the bundled OpenSSL from 3.5.8 to 3.5.10, from upstream OpenSSL instead of the ClickHouse fork https://github.com/ClickHouse/clickhouse-odbc/issues/664
+- Remove the date from the version: `1.7.0` instead of `1.7.0.YYYYMMDD` https://github.com/ClickHouse/clickhouse-odbc/pull/776
+- Fail the Windows signing job when the MSI is not signed https://github.com/ClickHouse/clickhouse-odbc/pull/640
+- Add Linux installation steps to the documentation https://github.com/ClickHouse/clickhouse-odbc/pull/617 (thanks @singhpratech)
+- Document connection pooling with the Driver Manager in the README https://github.com/ClickHouse/clickhouse-odbc/issues/809
+- Document the post-quantum TLS key exchange on each platform, and the groups to keep in an OpenSSL `Groups` setting https://github.com/ClickHouse/clickhouse-odbc/issues/804
+
+**Full Changelog**: https://github.com/ClickHouse/clickhouse-odbc/compare/v1.6.0.20261116...v1.7.0
+
 ## [v1.6.0.20261116](https://github.com/ClickHouse/clickhouse-odbc/releases/tag/v1.6.0.20261116) - 2026-11-16
 
 This release replaces the Poco HTTP client with libcurl, adds JWT authentication through a new `AccessToken` parameter, and fixes several bugs in parameter binding, column metadata and TLS handling. It also updates the bundled OpenSSL to 3.5.8. Linux, macOS and Windows manual-install assets are now attached to releases automatically.
