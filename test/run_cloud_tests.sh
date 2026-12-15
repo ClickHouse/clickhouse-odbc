@@ -7,10 +7,11 @@
 # `ctest --repeat until-pass:2` does for a whole test.
 #
 # TLSHandshakeTest (driver/test/tls_handshake_it.cpp) runs with CH_ODBC_TEST_TLS_HANDSHAKE=1, which the script sets,
-# and writes a PQ-TLS line for each TLS handshake: the script prints these lines of each shard that passed. A shard in
-# which the test ran but wrote no line (it skipped) gives a warning; with CH_EXPECT_HYBRID_KEX=1, the shard fails, so that
-# a strict run cannot pass when the test ran and skipped. (A GTEST_FILTER can leave the test out of a run.) The second
-# attempt of a shard does not hide a handshake of the first one: a service can use another group on each connection.
+# and writes a PQ-TLS line for each TLS handshake: the script prints these lines of each shard that passed. A client-it
+# program without the test, a shard in which the test ran but wrote no line (it skipped), and a first attempt of a shard
+# in which the test failed give a warning; with CH_EXPECT_HYBRID_KEX=1, they fail the run, so that a strict run cannot
+# pass without a checked handshake. (A GTEST_FILTER can leave the test out of a run.) A PQ-TLS line of a first attempt
+# with TLS 1.2, or (strict) without X25519MLKEM768, fails the run: a service can use another group on each connection.
 #
 # Usage, from the build directory: run_cloud_tests.sh <shards> <test program directory> <DSN>...
 set -uo pipefail
@@ -29,21 +30,40 @@ run_shard() {
     GTEST_COLOR=no GTEST_BRIEF=0 GTEST_TOTAL_SHARDS=$shards GTEST_SHARD_INDEX=$index "$bindir/$program" "$dsn $index" > "$log" 2>&1
 }
 
-# The checks of TLSHandshakeTest that depend on the service, for the PQ-TLS lines of a shard that runs once more.
+# A warning, or with CH_EXPECT_HYBRID_KEX=1 an error that fails the run.
+strict_error() {
+    if [[ ${CH_EXPECT_HYBRID_KEX:-} == 1 ]]; then
+        echo "::error::$1, and CH_EXPECT_HYBRID_KEX=1"
+        failed=1
+    else
+        echo "::warning::$1"
+    fi
+}
+
+# The checks of TLSHandshakeTest for the log of a shard that runs once more.
 check_handshakes() {
     local log=$1 label=$2 line
     while IFS= read -r line; do
         if [[ $line != *" tls=TLSv1.3 "* ]]; then
             echo "::error::$label: a TLS handshake did not use TLS 1.3"
             failed=1
-        elif [[ ${CH_EXPECT_HYBRID_KEX:-} == 1 && $line != *" group=X25519MLKEM768 "* && $line != *" hybrid_support=no:openssl-before-3.5 "* ]]; then
+        elif [[ ${CH_EXPECT_HYBRID_KEX:-} == 1 && $line != *" group=X25519MLKEM768 "* ]]; then
             echo "::error::$label: a TLS handshake did not use X25519MLKEM768, and CH_EXPECT_HYBRID_KEX=1"
             failed=1
         fi
     done < <(grep '^PQ-TLS ' "$log")
+    if grep -qF '[  FAILED  ] TLSHandshakeTest.' "$log"; then
+        strict_error "$label: TLSHandshakeTest failed"
+    fi
 }
 
 for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-odbc-nano-it; do
+    if [[ $program == *-client-it ]]; then
+        tests=$("$bindir/$program" --gtest_list_tests --gtest_filter='TLSHandshakeTest.*' 2>&1)
+        if ! grep -q '^TLSHandshakeTest\.' <<< "$tests"; then
+            strict_error "$program has no TLSHandshakeTest"
+        fi
+    fi
     for dsn in "$@"; do
         start=$SECONDS
         pids=()
@@ -67,12 +87,7 @@ for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-o
             fi
             # Prints the PQ-TLS lines of the shard; none from a shard in which TLSHandshakeTest ran: it skipped.
             if ! grep -h '^PQ-TLS ' "$log" && grep -qF '[ RUN      ] TLSHandshakeTest.' "$log"; then
-                if [[ ${CH_EXPECT_HYBRID_KEX:-} == 1 ]]; then
-                    echo "::error::$program, $dsn, shard $i: TLSHandshakeTest reported no TLS handshake (it skipped), and CH_EXPECT_HYBRID_KEX=1"
-                    failed=1
-                else
-                    echo "::warning::$program, $dsn, shard $i: TLSHandshakeTest reported no TLS handshake (it skipped)"
-                fi
+                strict_error "$program, $dsn, shard $i: TLSHandshakeTest reported no TLS handshake (it skipped)"
             fi
         done
         echo "$program, $dsn: $((SECONDS - start)) s for $shards shards"
