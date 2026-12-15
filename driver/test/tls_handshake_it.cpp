@@ -22,8 +22,9 @@
 // and requires one TLS connection for it. The reference ClientHello comes from a new process that runs no driver code
 // (tls_client_hello.cpp), with the environment that this program got from its parent: a group setting that the driver
 // code makes for its process (an OpenSSL configuration that it loads, or an OPENSSL_CONF that it sets, also in a static
-// initializer) changes a new SSL_CTX of this process too, but not the reference. Both processes read the same OpenSSL configuration file, so a driver that ignores
-// the Groups of the configuration needs a test that sets them before the first connection of its process.
+// initializer) changes a new SSL_CTX of this process too, but not the reference. Both processes read the same OpenSSL
+// configuration file, so a driver that ignores the Groups of the configuration needs a test that sets them before the
+// first connection of its process.
 //
 // Linux and macOS only: on Windows, curl uses Schannel.
 
@@ -36,6 +37,7 @@
 #include <openssl/ssl.h>
 #include <gtest/gtest.h>
 
+#include <fcntl.h>
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -51,9 +53,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -259,19 +259,29 @@ std::optional<std::vector<std::string>> parentEnvironment(std::string & error) {
     int argmax = 0;
     std::size_t size = sizeof(argmax);
     int argmax_name[] = {CTL_KERN, KERN_ARGMAX};
-    if (sysctl(argmax_name, 2, &argmax, &size, nullptr, 0) != 0 || argmax <= 0) {
+    if (sysctl(argmax_name, 2, &argmax, &size, nullptr, 0) != 0) {
         error = std::string("sysctl(KERN_ARGMAX) failed: ") + std::strerror(errno);
+        return std::nullopt;
+    }
+    if (argmax <= 0) {
+        error = "sysctl(KERN_ARGMAX) gave no size";
         return std::nullopt;
     }
     std::vector<char> arguments(static_cast<std::size_t>(argmax));
     size = arguments.size();
     int arguments_name[] = {CTL_KERN, KERN_PROCARGS2, static_cast<int>(getpid())};
     int argc = 0;
-    if (sysctl(arguments_name, 3, arguments.data(), &size, nullptr, 0) != 0 || size < sizeof(argc)) {
+    if (sysctl(arguments_name, 3, arguments.data(), &size, nullptr, 0) != 0) {
         error = std::string("sysctl(KERN_PROCARGS2) failed: ") + std::strerror(errno);
         return std::nullopt;
     }
-    // argc, the path of the executable, NULs, the argc arguments, then the variables; an empty string ends them.
+    if (size < sizeof(argc)) {
+        error = "sysctl(KERN_PROCARGS2) gave no data";
+        return std::nullopt;
+    }
+    // argc, the path of the executable, NULs, the argc arguments, then the variables, up to an empty string. The strings
+    // that exec adds for the system ("apple" strings: ptr_munge=..., stack_guard=...) can follow the variables with no
+    // empty string: then the reference program gets them as variables too, which does not change its ClientHello.
     std::memcpy(&argc, arguments.data(), sizeof(argc));
     std::size_t pos = sizeof(argc);
     while (pos < size && arguments[pos] != '\0')
@@ -292,12 +302,27 @@ std::optional<std::vector<std::string>> parentEnvironment(std::string & error) {
     if (pos < size)
         block.assign(arguments.data() + pos, std::min(end, size) - pos);
 #else
-    std::ifstream file("/proc/self/environ", std::ios::binary);
-    if (!file) {
-        error = "cannot open /proc/self/environ";
+    const int file = open("/proc/self/environ", O_RDONLY | O_CLOEXEC);
+    if (file < 0) {
+        error = std::string("cannot open /proc/self/environ: ") + std::strerror(errno);
         return std::nullopt;
     }
-    block.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    char buffer[4096];
+    for (;;) {
+        const auto count = read(file, buffer, sizeof(buffer));
+        if (count > 0) {
+            block.append(buffer, static_cast<std::size_t>(count));
+        }
+        else if (count == 0) {
+            break;
+        }
+        else if (errno != EINTR) {
+            error = std::string("cannot read /proc/self/environ: ") + std::strerror(errno);
+            close(file);
+            return std::nullopt;
+        }
+    }
+    close(file);
 #endif
     std::vector<std::string> variables;
     for (std::size_t begin = 0; begin < block.size();) {
