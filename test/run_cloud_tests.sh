@@ -42,24 +42,27 @@ lists_the_test() {
          END { exit !found }' <<< "$1"
 }
 
-# The PQ-TLS lines of a shard log, wherever they are in a line of the log.
+# The PQ-TLS lines of a shard log, each one alone, wherever they are in a line of the log.
 handshake_lines() {
-    grep -o 'PQ-TLS protocol=.*' "$1"
+    grep -oE 'PQ-TLS protocol=[^ ]+ tls=[^ ]+ group=[^ ]+ hybrid_support=[^ ]+ stack=[^=]+ cloud=[^ ]+ strict=[01]' "$1"
 }
 
 # Prints and checks each PQ-TLS line of a shard log, and sets checked_lines to their number.
 check_lines() {
-    local log=$1 label=$2 line
+    local log=$1 label=$2 line fields='^PQ-TLS protocol=[^ ]+ tls=([^ ]+) group=([^ ]+) '
     checked_lines=0
     while IFS= read -r line; do
         echo "$line"
         checked_lines=$((checked_lines + 1))
-        if [[ $line != *" tls=TLSv1.3 "* ]]; then
+        [[ $line =~ $fields ]]
+        if [[ ${BASH_REMATCH[1]} != TLSv1.3 ]]; then
             handshake_error "$label: a TLS handshake did not use TLS 1.3"
-        elif [[ $line != *" group=X25519MLKEM768 "* && $line != *" group=SecP256r1MLKEM768 "* &&
-                $line != *" group=SecP384r1MLKEM1024 "* ]]; then
-            handshake_error "$label: a TLS handshake did not use a hybrid post-quantum group"
+            continue
         fi
+        case ${BASH_REMATCH[2]} in
+            X25519MLKEM768 | SecP256r1MLKEM768 | SecP384r1MLKEM1024) ;;
+            *) handshake_error "$label: a TLS handshake did not use a hybrid post-quantum group" ;;
+        esac
     done < <(handshake_lines "$log")
 }
 
@@ -67,7 +70,8 @@ check_lines() {
 check_first_attempt() {
     local log=$1 label=$2
     check_lines "$log" "$label"
-    if grep -qF '[ RUN      ] TLSHandshakeTest.' "$log" && ! grep -qF '[       OK ] TLSHandshakeTest.' "$log"; then
+    local test=TLSHandshakeTest.UsesTLS13AndOffersTheHybridGroup
+    if grep -qF "[ RUN      ] $test" "$log" && ! grep -qF "[       OK ] $test" "$log"; then
         handshake_error "$label: TLSHandshakeTest did not pass"
     fi
 }
@@ -102,7 +106,6 @@ for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-o
                     echo "$program, $dsn, shard $i: failed again"
                     cat "$log"
                     failed=1
-                    continue
                 fi
             fi
             check_lines "$log" "$program, $dsn, shard $i"

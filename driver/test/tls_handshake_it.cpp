@@ -16,16 +16,14 @@
 // reads the ClientHello that the driver sends, the other the version and the group at the end of the handshake. They
 // only read: the driver sets no callbacks of its own (curl sets a message callback only for CURLOPT_VERBOSE).
 //
-// The driver must offer the same groups and key shares, in the same order, as a new SSL_CTX of the bundled OpenSSL. So
-// the negotiated group is one of those key shares (X25519MLKEM768 and X25519 with the default settings), or the group
-// that the server asks for in a HelloRetryRequest, and a classical service passes. A fixed group list, or a list that
-// changes the Groups of the OpenSSL configuration, fails also when the service is classical. The test makes one query,
-// and requires one TLS connection for it. The reference ClientHello comes from a new process that runs no driver code
-// (tls_client_hello.cpp), with the environment that this program got from its parent: a group setting that the driver
-// code makes for its process (an OpenSSL configuration that it loads, or an OPENSSL_CONF that it sets, also in a static
-// initializer) changes a new SSL_CTX of this process too, but not the reference. Both processes read the same OpenSSL
-// configuration file, so a driver that ignores the Groups of the configuration needs a test that sets them before the
-// first connection of its process.
+// The driver must offer the same groups and key shares, in the same order, as a new SSL_CTX of the bundled OpenSSL: a
+// fixed group list, or a list that changes the Groups of the OpenSSL configuration, fails also when the server selects
+// X25519MLKEM768. The test makes one query, and requires one TLS connection for it. The reference ClientHello comes from
+// a new process that runs no driver code (tls_client_hello.cpp), with the environment that this program got from its
+// parent: a group setting that the driver code makes for its process (an OpenSSL configuration that it loads, or an
+// OPENSSL_CONF that it sets, also in a static initializer) changes a new SSL_CTX of this process too, but not the
+// reference. Both processes read the same OpenSSL configuration file, so a driver that ignores the Groups of the
+// configuration needs a test that sets them before the first connection of its process.
 //
 // Linux and macOS only: on Windows, curl uses Schannel.
 
@@ -673,7 +671,8 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
     if (expect_hybrid) {
         EXPECT_TRUE(isHybridGroup(handshake.group))
             << "the TLS handshake used " << groupName(handshake.group) << ", not a hybrid post-quantum group: the "
-            << "service is still classical, or the driver does not offer the hybrid group";
+            << "service does not select it yet, the driver does not offer it, or the OpenSSL configuration leaves it out "
+            << "(hybrid_support in the PQ-TLS line)";
     }
     else {
         EXPECT_FALSE(isHybridGroup(handshake.group))
