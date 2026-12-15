@@ -608,10 +608,11 @@ gh pr checks <n> --repo Homebrew/homebrew-core
   2026-12-12, after the automatic bump Homebrew/homebrew-core#325857 failed).
   It replaces `add_subdirectory (contrib EXCLUDE_FROM_ALL)` in `CMakeLists.txt`
   with its own targets for the system libraries, so `contrib/CMakeLists.txt`
-  does not run. A new `add_contrib` there is then missing in the Homebrew build:
-  1.7.0 added `clickhouse-lexer` (#780), which `driver/CMakeLists.txt` links as
-  `ch_contrib::clickhouse_lexer`. The formula also still depends on `icu4c@79`,
-  which #771 removed. Check whether the formula has changed since.
+  does not run. A new `add_contrib` there is then missing in the Homebrew build.
+  The bump to 1.7.0 (Homebrew/homebrew-core#332447) failed so: CMake did not
+  find `ch_contrib::clickhouse_lexer` (#780). The fix in the formula is
+  `add_subdirectory(contrib/clickhouse-lexer)` in its replacement. The formula
+  also still depends on `icu4c@79`, which #771 removed. Check whether the formula has changed since.
 
 ### Final report
 
