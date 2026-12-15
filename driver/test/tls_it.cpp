@@ -33,7 +33,10 @@
 //
 // Linux and macOS: the cases HybridOnly* connect to a TLS server in the test process that accepts
 // only TLS 1.3 and the hybrid post-quantum group X25519MLKEM768 (HybridOnlyServer). It needs no
-// endpoint of its own: it sends the requests on to the endpoint of the test CA.
+// endpoint of its own: it sends the requests on to the endpoint of the test CA. These cases use an
+// OpenSSL configuration of their own (TLSCase::openssl_groups), so that the configuration of the
+// host does not change the groups that the driver offers. Not on Windows: there the driver uses
+// Schannel, which the configuration of Windows sets (docs/index.mdx, "Post-quantum TLS").
 //
 // Each case is a ctest entry of its own, so that each case runs in its own process, and TLS state
 // in the process cannot change the result of another case (as in #595). The OpenSSL configuration
@@ -68,9 +71,11 @@
 
 #    include <atomic>
 #    include <chrono>
+#    include <cerrno>
 #    include <condition_variable>
 #    include <csignal>
 #    include <fstream>
+#    include <iostream>
 #    include <memory>
 #    include <mutex>
 #    include <thread>
@@ -160,8 +165,8 @@ struct TLSCase {
     // For a refused case: the driver refuses the connection string at connect, before it sends a request,
     // also with no VerifyConnectionEarly.
     bool refused_at_connect = false;
-    // Groups of the OpenSSL configuration of the process (OPENSSL_CONF), for the case and its controls. Empty:
-    // the configuration of the host.
+    // Groups of the OpenSSL configuration of the process (OPENSSL_CONF), for the case and its controls, for example
+    // "DEFAULT" (the built-in default groups of the bundled OpenSSL). Empty: the configuration of the host.
     std::string openssl_groups = {};
 };
 
@@ -305,7 +310,8 @@ public:
     // The handshakes so far, after the handshakes that run now end.
     Handshakes handshakes() {
         std::unique_lock lock(mutex_);
-        handshake_done_.wait_for(lock, std::chrono::seconds(30), [this] { return running_handshakes_ == 0; });
+        if (!handshake_done_.wait_for(lock, std::chrono::seconds(30), [this] { return running_handshakes_ == 0; }))
+            throw std::runtime_error("HybridOnlyServer: a handshake did not end in 30 seconds");
         return handshakes_;
     }
 
@@ -368,6 +374,8 @@ private:
                 error = "TLS handshake with " + upstream_.host + ":" + upstream_.port + " failed:" + openSSLErrors();
         }
         if (!error.empty()) {
+            // Also on stderr: the driver reports only that the connection ended, and the test can stop at that error.
+            std::cerr << "HybridOnlyServer: " << error << std::endl;
             std::lock_guard lock(mutex_);
             handshakes_.errors.push_back(error);
             return;
@@ -386,7 +394,7 @@ private:
         ERR_clear_error();
     }
 
-    // A connection to the endpoint of the test CA, or -1 and the error.
+    // A connection to the endpoint of the test CA, or -1 and the error. Each address has 10 seconds.
     int connectUpstream(std::string & error) const {
         addrinfo hints{};
         hints.ai_socktype = SOCK_STREAM;
@@ -396,9 +404,9 @@ private:
             return -1;
         }
         int fd = -1;
-        for (auto * address = addresses; address && fd < 0; address = address->ai_next) {
+        for (auto * address = addresses; address && fd < 0 && !stopping_; address = address->ai_next) {
             fd = socket(address->ai_family, address->ai_socktype, address->ai_protocol);
-            if (fd >= 0 && ::connect(fd, address->ai_addr, address->ai_addrlen) != 0) {
+            if (fd >= 0 && !connectWithDeadline(fd, address)) {
                 close(fd);
                 fd = -1;
             }
@@ -407,6 +415,27 @@ private:
         if (fd < 0)
             error = "cannot connect to " + upstream_.host + ":" + upstream_.port;
         return fd;
+    }
+
+    // A non-blocking connect, with a deadline and the stop of the server. The socket is blocking again after it.
+    bool connectWithDeadline(int fd, const addrinfo * address) const {
+        const int flags = fcntl(fd, F_GETFL);
+        if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0)
+            return false;
+        bool connected = ::connect(fd, address->ai_addr, address->ai_addrlen) == 0;
+        if (!connected && errno == EINPROGRESS) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!stopping_ && std::chrono::steady_clock::now() < deadline) {
+                pollfd socket{fd, POLLOUT, 0};
+                if (poll(&socket, 1, 100) > 0) {
+                    int result = 0;
+                    socklen_t size = sizeof(result);
+                    connected = getsockopt(fd, SOL_SOCKET, SO_ERROR, &result, &size) == 0 && result == 0;
+                    break;
+                }
+            }
+        }
+        return connected && fcntl(fd, F_SETFL, flags) == 0;
     }
 
     // Time limits for the blocking handshakes.
@@ -855,7 +884,8 @@ std::vector<TLSCase> tlsCases() {
         // OpenSSL, and sends its key share first. With Groups = X25519 in the OpenSSL configuration the driver is
         // refused, and the control shows that it still connects to a server that accepts X25519.
         TLSCase{"HybridOnly",
-            {.endpoint = Endpoint::HybridOnly, .ca = CA::TestCA}, true},
+            {.endpoint = Endpoint::HybridOnly, .ca = CA::TestCA}, true, {},
+            /* refused_at_connect = */ false, /* openssl_groups = */ "DEFAULT"},
         TLSCase{"HybridOnlyGroupsX25519",
             {.endpoint = Endpoint::HybridOnly, .ca = CA::TestCA}, false,
             {TLSConnection{.endpoint = Endpoint::TestCA, .ca = CA::TestCA}},

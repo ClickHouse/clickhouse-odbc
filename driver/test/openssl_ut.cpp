@@ -340,6 +340,9 @@ protected:
         ASSERT_TRUE(connect(connection, TLS1_3_VERSION, certificate.get(), key.get(), host_name)) << openSSLErrors();
         ASSERT_TRUE(SSL_set1_groups_list(connection.server.get(), server_groups))
             << "the bundled OpenSSL does not have the groups " << server_groups << openSSLErrors();
+        // The server takes the first key share of the client that it accepts. With ServerPreference (an Options line of
+        // the OpenSSL configuration), it would select a group by its own list, and not show the preference of the client.
+        SSL_clear_options(connection.server.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
         ASSERT_TRUE(SSL_set1_groups_list(connection.client.get(), "DEFAULT"))
             << "the bundled OpenSSL does not know the group list DEFAULT, which is new in OpenSSL 3.5" << openSSLErrors();
         ASSERT_TRUE(handshake(connection.client.get(), connection.server.get()))
