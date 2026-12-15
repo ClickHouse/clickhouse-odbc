@@ -1,9 +1,8 @@
 // The TLS handshake of the driver with the server of the test DSN: the TLS version, the key exchange group, and
 // whether the driver offers the hybrid post-quantum group X25519MLKEM768.
 //
-// The test skips unless the DSN uses https and its server is a ClickHouse Cloud service (*.clickhouse.cloud). With
-// CH_ODBC_TEST_TLS_HANDSHAKE=1, it runs with any https server, for example a local TLS endpoint. The Cloud steps of
-// .github/workflows/Linux.yml and macOS.yml run it, and test/run_cloud_tests.sh prints its PQ-TLS lines. Cloud is
+// The test skips unless CH_ODBC_TEST_TLS_HANDSHAKE=1 and the DSN uses https. test/run_cloud_tests.sh sets the variable
+// for the Cloud steps of .github/workflows/Linux.yml and macOS.yml, and prints the PQ-TLS lines of the test. Cloud is
 // rolling out X25519MLKEM768 with X25519 as the fallback, and a service can be classical, so the test passes with any
 // group of a TLS 1.3 handshake. With CH_EXPECT_HYBRID_KEX=1 (from the repository variable of the same name), it requires
 // X25519MLKEM768. It skips that part only for an OpenSSL before 3.5, which has no hybrid group: an OpenSSL configuration
@@ -196,7 +195,8 @@ std::optional<bool> libraryOffersTheHybridGroup() {
     return offered;
 }
 
-// `<provider>/<region>` of a Cloud host name `<id>.<region>.<provider>.clickhouse.cloud`, else "unknown".
+// `<provider>/<region>` of a Cloud host name `<id>.<region>.<provider>.clickhouse.cloud`, else "unknown" (also for the
+// PrivateLink names, which have one more label).
 std::string cloudOf(std::string host) {
     for (auto & c : host) {
         if (c >= 'A' && c <= 'Z') // host names are case-insensitive
@@ -218,9 +218,9 @@ std::string cloudOf(std::string host) {
         else
             return "unknown";
     }
-    if (labels.size() < 3 || labels[labels.size() - 1].empty() || labels[labels.size() - 2].empty())
+    if (labels.size() != 3 || labels[0].empty() || labels[1].empty() || labels[2].empty())
         return "unknown";
-    return labels[labels.size() - 1] + "/" + labels[labels.size() - 2];
+    return labels[2] + "/" + labels[1];
 }
 
 // An error message of the driver that is safe for the log: without the host name, and without the body of an error
@@ -260,16 +260,21 @@ protected:
 };
 
 TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
-    const char * strict_value = std::getenv("CH_EXPECT_HYBRID_KEX");
-    const bool strict = (strict_value != nullptr && std::string(strict_value) == "1");
+    const std::string strict_value = (std::getenv("CH_EXPECT_HYBRID_KEX") ? std::getenv("CH_EXPECT_HYBRID_KEX") : "");
+    ASSERT_TRUE(strict_value.empty() || strict_value == "0" || strict_value == "1")
+        << "CH_EXPECT_HYBRID_KEX must be empty, 0 or 1, not " << strict_value;
+    const bool strict = (strict_value == "1");
+    const char * enabled = std::getenv("CH_ODBC_TEST_TLS_HANDSHAKE");
+    if (enabled == nullptr || std::string(enabled) != "1")
+        GTEST_SKIP() << "CH_ODBC_TEST_TLS_HANDSHAKE is not 1";
 
     {
         std::lock_guard lock(handshakes_mutex);
         finished_handshakes.clear();
     }
 
-    // With VerifyConnectionEarly, the connect would send a request before the test knows the host name, which it removes
-    // from the error messages. The handshake then happens at the `SELECT 1` below.
+    // A DSN can turn VerifyConnectionEarly on: then the connect would send a request before the test knows the host name,
+    // which it removes from the error messages. With it off, the handshake happens at the `SELECT 1` below.
     Environment environment{Driver::getInstance()};
     Connection connection{environment};
     try {
@@ -284,9 +289,6 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
         GTEST_SKIP() << "the DSN does not use https";
     const auto host = uri.getHost();
     const auto cloud = cloudOf(host);
-    const char * any_host_value = std::getenv("CH_ODBC_TEST_TLS_HANDSHAKE");
-    if (cloud == "unknown" && !(any_host_value != nullptr && std::string(any_host_value) == "1"))
-        GTEST_SKIP() << "the server of the DSN is not a ClickHouse Cloud service, and CH_ODBC_TEST_TLS_HANDSHAKE is not 1";
 
     const auto library_offers_hybrid = libraryOffersTheHybridGroup();
     ASSERT_TRUE(library_offers_hybrid.has_value()) << "the callbacks did not see the ClientHello of a new SSL_CTX";
