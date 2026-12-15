@@ -7,12 +7,11 @@
 # `ctest --repeat until-pass:2` does for a whole test.
 #
 # TLSHandshakeTest (driver/test/tls_handshake_it.cpp) runs with CH_ODBC_TEST_TLS_HANDSHAKE=1, which the script sets,
-# and writes a PQ-TLS line for each TLS handshake: the script prints these lines of each shard that passed. A client-it
-# program without the test, a DSN for which no shard wrote a line, and a first attempt of a shard in which the test did
-# not pass give a warning; with CH_EXPECT_HYBRID_KEX=1, they fail the run, so that a strict run cannot pass without a
-# checked handshake. A GTEST_FILTER that leaves the test out turns these checks off, and fails a strict run. A PQ-TLS
-# line of a first attempt with TLS 1.2, or (strict) without X25519MLKEM768, fails the run: a service can use another
-# group on each connection.
+# and writes a PQ-TLS line for its TLS handshake: the script prints these lines, and checks each of them, also those of a
+# first attempt of a shard that runs again (a service can use another group on each connection): TLS 1.3 and a hybrid
+# post-quantum group, else the run fails. The run fails too for a client-it program without the test, a GTEST_FILTER
+# that leaves it out, a first attempt in which it did not pass, and a DSN without exactly one PQ-TLS line, so that the
+# run cannot pass without a checked handshake.
 #
 # Usage, from the build directory: run_cloud_tests.sh <shards> <test program directory> <DSN>...
 set -uo pipefail
@@ -31,14 +30,10 @@ run_shard() {
     GTEST_COLOR=no GTEST_BRIEF=0 GTEST_TOTAL_SHARDS=$shards GTEST_SHARD_INDEX=$index "$bindir/$program" "$dsn $index" > "$log" 2>&1
 }
 
-# A warning, or with CH_EXPECT_HYBRID_KEX=1 an error that fails the run.
-strict_error() {
-    if [[ ${CH_EXPECT_HYBRID_KEX:-} == 1 ]]; then
-        echo "::error::$1, and CH_EXPECT_HYBRID_KEX=1"
-        failed=1
-    else
-        echo "::warning::$1"
-    fi
+# An error that fails the run.
+handshake_error() {
+    echo "::error::$1"
+    failed=1
 }
 
 # Whether a test list of gtest has TLSHandshakeTest.UsesTLS13AndOffersTheHybridGroup.
@@ -47,20 +42,33 @@ lists_the_test() {
          END { exit !found }' <<< "$1"
 }
 
-# The checks of TLSHandshakeTest for the log of a shard that runs once more.
-check_handshakes() {
+# The PQ-TLS lines of a shard log, wherever they are in a line of the log.
+handshake_lines() {
+    grep -o 'PQ-TLS protocol=.*' "$1"
+}
+
+# Prints and checks each PQ-TLS line of a shard log, and sets checked_lines to their number.
+check_lines() {
     local log=$1 label=$2 line
+    checked_lines=0
     while IFS= read -r line; do
+        echo "$line"
+        checked_lines=$((checked_lines + 1))
         if [[ $line != *" tls=TLSv1.3 "* ]]; then
-            echo "::error::$label: a TLS handshake did not use TLS 1.3"
-            failed=1
-        elif [[ ${CH_EXPECT_HYBRID_KEX:-} == 1 && $line != *" group=X25519MLKEM768 "* ]]; then
-            echo "::error::$label: a TLS handshake did not use X25519MLKEM768, and CH_EXPECT_HYBRID_KEX=1"
-            failed=1
+            handshake_error "$label: a TLS handshake did not use TLS 1.3"
+        elif [[ $line != *" group=X25519MLKEM768 "* && $line != *" group=SecP256r1MLKEM768 "* &&
+                $line != *" group=SecP384r1MLKEM1024 "* ]]; then
+            handshake_error "$label: a TLS handshake did not use a hybrid post-quantum group"
         fi
-    done < <(grep '^PQ-TLS ' "$log")
+    done < <(handshake_lines "$log")
+}
+
+# The checks of TLSHandshakeTest for the log of a first attempt of a shard that runs once more.
+check_first_attempt() {
+    local log=$1 label=$2
+    check_lines "$log" "$label"
     if grep -qF '[ RUN      ] TLSHandshakeTest.' "$log" && ! grep -qF '[       OK ] TLSHandshakeTest.' "$log"; then
-        strict_error "$label: TLSHandshakeTest did not pass"
+        handshake_error "$label: TLSHandshakeTest did not pass"
     fi
 }
 
@@ -68,19 +76,16 @@ for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-o
     expect_handshake=0
     if [[ $program == *-client-it ]]; then
         if ! lists_the_test "$(GTEST_FILTER='*' "$bindir/$program" --gtest_list_tests 2>&1)"; then
-            strict_error "$program has no TLSHandshakeTest.UsesTLS13AndOffersTheHybridGroup"
+            handshake_error "$program has no TLSHandshakeTest.UsesTLS13AndOffersTheHybridGroup"
         elif ! lists_the_test "$("$bindir/$program" --gtest_list_tests 2>&1)"; then
-            if [[ ${CH_EXPECT_HYBRID_KEX:-} == 1 ]]; then
-                echo "::error::$program: GTEST_FILTER leaves TLSHandshakeTest out, and CH_EXPECT_HYBRID_KEX=1"
-                failed=1
-            fi
+            handshake_error "$program: GTEST_FILTER leaves TLSHandshakeTest out"
         else
             expect_handshake=1
         fi
     fi
     for dsn in "$@"; do
         start=$SECONDS
-        checked=0
+        lines=0
         pids=()
         for ((i = 0; i < shards; i++)); do
             run_shard "$program" "$dsn" "$i" "$logdir/$program-$i-${dsn// /_}.log" &
@@ -92,7 +97,7 @@ for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-o
                 echo "::group::$program, $dsn, shard $i: failed, runs once more"
                 cat "$log"
                 echo "::endgroup::"
-                check_handshakes "$log" "$program, $dsn, shard $i, first attempt"
+                check_first_attempt "$log" "$program, $dsn, shard $i, first attempt"
                 if ! run_shard "$program" "$dsn" "$i" "$log"; then
                     echo "$program, $dsn, shard $i: failed again"
                     cat "$log"
@@ -100,13 +105,12 @@ for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-o
                     continue
                 fi
             fi
-            # Prints the PQ-TLS lines of the shard.
-            if grep -h '^PQ-TLS ' "$log"; then
-                checked=1
-            fi
+            check_lines "$log" "$program, $dsn, shard $i"
+            lines=$((lines + checked_lines))
         done
-        if ((expect_handshake && !checked)); then
-            strict_error "$program, $dsn: no shard reported a TLS handshake of TLSHandshakeTest (it skipped, or did not run)"
+        # One shard runs the test, which makes one TLS connection.
+        if ((expect_handshake && lines != 1)); then
+            handshake_error "$program, $dsn: $lines PQ-TLS lines of TLSHandshakeTest, not 1 (it did not report one handshake)"
         fi
         echo "$program, $dsn: $((SECONDS - start)) s for $shards shards"
     done

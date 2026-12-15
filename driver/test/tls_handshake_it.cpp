@@ -2,11 +2,12 @@
 // whether the driver offers the hybrid post-quantum group X25519MLKEM768.
 //
 // The test skips unless CH_ODBC_TEST_TLS_HANDSHAKE=1, and then fails unless the DSN uses https.
-// test/run_cloud_tests.sh sets the variable for the Cloud steps of .github/workflows/Linux.yml and macOS.yml, and prints
-// the PQ-TLS lines of the test. Cloud is rolling out X25519MLKEM768 with X25519 as the fallback, and a service can be
-// classical, so the test passes with any group of a TLS 1.3 handshake, if the driver offers the groups of the bundled
-// OpenSSL. With CH_EXPECT_HYBRID_KEX=1 (from the repository variable of the same name), it requires X25519MLKEM768: the
-// driver bundles OpenSSL 3.5, so an OpenSSL without the group, or a configuration that leaves it out, makes it fail.
+// test/run_cloud_tests.sh sets the variable for the Cloud steps of .github/workflows/Linux.yml and macOS.yml, and checks
+// the PQ-TLS lines of the test. The test fails unless the handshake uses a hybrid post-quantum group: the driver bundles
+// OpenSSL 3.5, which offers X25519MLKEM768 by default. A service that is still classical fails it, until the Cloud
+// rollout of X25519MLKEM768 reaches the service; the rollout is per connection, so a run can fail and the next one pass.
+// A table in the test (expectedHybridSupport) gives the hybrid support of the bundled OpenSSL by its version, and the
+// test fails when the library does not agree with it.
 //
 // The other tests of this program call the driver library through the Driver Manager, and a test cannot reach the
 // copy of curl and OpenSSL in that library. So this test connects with the Connection class of the driver, which is
@@ -534,6 +535,20 @@ std::string safeError(std::string text, const std::string & host) {
     return result;
 }
 
+// The hybrid support of the bundled OpenSSL, by its version: "yes", or "no:<reason>". OpenSSL has X25519MLKEM768, and
+// offers it by default, from 3.5. When the bundled OpenSSL changes in a way that this table does not know (a backport
+// of the group, or a build without it), the test fails: then update the table.
+std::string expectedHybridSupport(unsigned major, unsigned minor) {
+    if (major > 3 || (major == 3 && minor >= 5))
+        return "yes";
+    return "no:openssl-before-3.5";
+}
+
+// The hybrid post-quantum groups of OpenSSL (SSL_get0_group_name()).
+bool isHybridGroup(const std::string & group) {
+    return group == "X25519MLKEM768" || group == "SecP256r1MLKEM768" || group == "SecP384r1MLKEM1024";
+}
+
 // The name of the group as in the PQ-TLS lines of the other clients: OpenSSL reports X25519 as "x25519".
 std::string groupName(const std::string & group) {
     if (group.empty())
@@ -561,10 +576,11 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
     const char * enabled = std::getenv("CH_ODBC_TEST_TLS_HANDSHAKE");
     if (enabled == nullptr || std::string(enabled) != "1")
         GTEST_SKIP() << "CH_ODBC_TEST_TLS_HANDSHAKE is not 1";
-    const std::string strict_value = (std::getenv("CH_EXPECT_HYBRID_KEX") ? std::getenv("CH_EXPECT_HYBRID_KEX") : "");
-    ASSERT_TRUE(strict_value.empty() || strict_value == "0" || strict_value == "1")
-        << "CH_EXPECT_HYBRID_KEX must be empty, 0 or 1, not " << strict_value;
-    const bool strict = (strict_value == "1");
+
+    const unsigned major = OPENSSL_version_major();
+    const unsigned minor = OPENSSL_version_minor();
+    const auto expected_support = expectedHybridSupport(major, minor);
+    const bool expect_hybrid = (expected_support == "yes");
 
     std::string reference_error;
     const auto reference = referenceOf(reference_error);
@@ -610,16 +626,16 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
     }
     const auto handshakes = takeHandshakes();
 
-    const std::string stack = "OpenSSL " + std::to_string(OPENSSL_version_major()) + "." +
-        std::to_string(OPENSSL_version_minor()) + "." + std::to_string(OPENSSL_version_patch());
+    const std::string stack = "OpenSSL " + std::to_string(major) + "." + std::to_string(minor) + "." +
+        std::to_string(OPENSSL_version_patch());
 
     // The lines first: a failure below must not hide the handshake.
     for (const auto & handshake : handshakes) {
         if (!handshake.finished)
             continue;
         const bool hybrid_offered = (handshake.offer && offersGroup(*handshake.offer, X25519MLKEM768));
-        std::string hybrid_support = "yes";
-        if (!hybrid_offered) {
+        std::string hybrid_support = expected_support;
+        if (expect_hybrid && !hybrid_offered) {
             if (reference_offers_hybrid)
                 hybrid_support = "no:not-offered-by-the-driver";
             else if (!reference->hybrid_group)
@@ -629,7 +645,7 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
         }
         std::cout << "PQ-TLS protocol=https tls=" << handshake.version << " group=" << groupName(handshake.group)
                   << " hybrid_support=" << hybrid_support << " stack=" << stack << " cloud=" << cloud
-                  << " strict=" << (strict ? 1 : 0) << std::endl;
+                  << " strict=1" << std::endl; // the hybrid check is always on
     }
 
     EXPECT_TRUE(query_error.empty()) << "SELECT 1 failed: " << query_error;
@@ -648,7 +664,20 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
         << "the driver offers " << offerText(*handshake.offer) << "; a new SSL_CTX of the bundled OpenSSL in a new "
         << "process offers " << offerText(reference->offer);
 
-    if (strict) {
-        EXPECT_EQ(groupName(handshake.group), "X25519MLKEM768") << "CH_EXPECT_HYBRID_KEX=1";
+    // The table and the bundled OpenSSL agree.
+    EXPECT_EQ(reference->hybrid_group, expect_hybrid)
+        << "the table of this test says hybrid_support=" << expected_support << " for OpenSSL " << major << "." << minor
+        << ", but the bundled OpenSSL " << (reference->hybrid_group ? "has" : "does not have")
+        << " X25519MLKEM768: update expectedHybridSupport()";
+
+    if (expect_hybrid) {
+        EXPECT_TRUE(isHybridGroup(handshake.group))
+            << "the TLS handshake used " << groupName(handshake.group) << ", not a hybrid post-quantum group: the "
+            << "service is still classical, or the driver does not offer the hybrid group";
+    }
+    else {
+        EXPECT_FALSE(isHybridGroup(handshake.group))
+            << "the TLS handshake used " << groupName(handshake.group) << ", but OpenSSL " << major << "." << minor
+            << " has no hybrid support in the table of this test: update expectedHybridSupport()";
     }
 }

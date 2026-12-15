@@ -307,9 +307,6 @@ jobs:
         ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst.ini
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT
-        # 1: TLSHandshakeTest requires the hybrid post-quantum key exchange X25519MLKEM768. Empty or 0: off; another
-        # value fails the test.
-        CH_EXPECT_HYBRID_KEX: ${{ vars.CH_EXPECT_HYBRID_KEX }}
       run: |
         bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
           "ClickHouse AWS ANSI ZSTD" "ClickHouse AWS Unicode ZSTD"
