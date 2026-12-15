@@ -260,13 +260,13 @@ protected:
 };
 
 TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
+    const char * enabled = std::getenv("CH_ODBC_TEST_TLS_HANDSHAKE");
+    if (enabled == nullptr || std::string(enabled) != "1")
+        GTEST_SKIP() << "CH_ODBC_TEST_TLS_HANDSHAKE is not 1";
     const std::string strict_value = (std::getenv("CH_EXPECT_HYBRID_KEX") ? std::getenv("CH_EXPECT_HYBRID_KEX") : "");
     ASSERT_TRUE(strict_value.empty() || strict_value == "0" || strict_value == "1")
         << "CH_EXPECT_HYBRID_KEX must be empty, 0 or 1, not " << strict_value;
     const bool strict = (strict_value == "1");
-    const char * enabled = std::getenv("CH_ODBC_TEST_TLS_HANDSHAKE");
-    if (enabled == nullptr || std::string(enabled) != "1")
-        GTEST_SKIP() << "CH_ODBC_TEST_TLS_HANDSHAKE is not 1";
 
     {
         std::lock_guard lock(handshakes_mutex);

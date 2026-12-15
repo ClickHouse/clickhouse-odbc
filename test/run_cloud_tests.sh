@@ -9,7 +9,7 @@
 # TLSHandshakeTest (driver/test/tls_handshake_it.cpp) runs with CH_ODBC_TEST_TLS_HANDSHAKE=1, which the script sets,
 # and writes a PQ-TLS line for each TLS handshake: the script prints these lines of each shard that passed. A shard in
 # which the test ran but wrote no line (it skipped) gives a warning; with CH_EXPECT_HYBRID_KEX=1, the shard fails, so that
-# a strict run cannot pass with no handshake checked.
+# a strict run cannot pass when the test ran and skipped. (A GTEST_FILTER can leave the test out of a run.)
 #
 # Usage, from the build directory: run_cloud_tests.sh <shards> <test program directory> <DSN>...
 set -uo pipefail
@@ -24,7 +24,8 @@ export CH_ODBC_TEST_TLS_HANDSHAKE=1
 
 run_shard() {
     local program=$1 dsn=$2 index=$3 log=$4
-    GTEST_TOTAL_SHARDS=$shards GTEST_SHARD_INDEX=$index "$bindir/$program" "$dsn $index" > "$log" 2>&1
+    # The check of TLSHandshakeTest below reads the plain output format of gtest.
+    GTEST_COLOR=no GTEST_BRIEF=0 GTEST_TOTAL_SHARDS=$shards GTEST_SHARD_INDEX=$index "$bindir/$program" "$dsn $index" > "$log" 2>&1
 }
 
 for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-odbc-nano-it; do
@@ -49,10 +50,12 @@ for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-o
                 fi
             fi
             # Prints the PQ-TLS lines of the shard; none from a shard in which TLSHandshakeTest ran: it skipped.
-            if ! grep -h '^PQ-TLS ' "$log" && grep -q '^\[ RUN      \] TLSHandshakeTest\.' "$log"; then
-                echo "::warning::$program, $dsn, shard $i: TLSHandshakeTest reported no TLS handshake (it skipped)"
+            if ! grep -h '^PQ-TLS ' "$log" && grep -qF '[ RUN      ] TLSHandshakeTest.' "$log"; then
                 if [[ ${CH_EXPECT_HYBRID_KEX:-} == 1 ]]; then
+                    echo "::error::$program, $dsn, shard $i: TLSHandshakeTest reported no TLS handshake (it skipped), and CH_EXPECT_HYBRID_KEX=1"
                     failed=1
+                else
+                    echo "::warning::$program, $dsn, shard $i: TLSHandshakeTest reported no TLS handshake (it skipped)"
                 fi
             fi
         done
