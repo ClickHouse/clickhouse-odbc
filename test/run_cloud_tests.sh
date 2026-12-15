@@ -44,17 +44,25 @@ lists_the_test() {
 
 # The PQ-TLS lines of a shard log, each one alone, wherever they are in a line of the log.
 handshake_lines() {
-    grep -oE 'PQ-TLS protocol=[^ ]+ tls=[^ ]+ group=[^ ]+ hybrid_support=[^ ]+ stack=[^=]+ cloud=[^ ]+ strict=[01]' "$1"
+    grep -aoE 'PQ-TLS protocol=[^ ]+ tls=[^ ]+ group=[^ ]+ hybrid_support=[^ ]+ stack=[^=]+ cloud=[^ ]+ strict=[01]' "$1"
 }
 
 # Prints and checks each PQ-TLS line of a shard log, and sets checked_lines to their number.
 check_lines() {
     local log=$1 label=$2 line fields='^PQ-TLS protocol=[^ ]+ tls=([^ ]+) group=([^ ]+) '
     checked_lines=0
+    # A record in another form is not checked below: it fails the run.
+    if [[ $(grep -ao 'PQ-TLS protocol=' "$log" | wc -l) -ne $(handshake_lines "$log" | wc -l) ]]; then
+        handshake_error "$label: a PQ-TLS line in an unknown form"
+        grep -a 'PQ-TLS protocol=' "$log"
+    fi
     while IFS= read -r line; do
         echo "$line"
         checked_lines=$((checked_lines + 1))
-        [[ $line =~ $fields ]]
+        if ! [[ $line =~ $fields ]]; then
+            handshake_error "$label: a PQ-TLS line in an unknown form"
+            continue
+        fi
         if [[ ${BASH_REMATCH[1]} != TLSv1.3 ]]; then
             handshake_error "$label: a TLS handshake did not use TLS 1.3"
             continue
