@@ -122,6 +122,10 @@ if (OS_LINUX OR OS_DARWIN)
         # -DOPENSSL_NO_ASM=ON: the portable C code was requested.
         "CH_ODBC_TEST_OPENSSL_NO_ASM_REQUESTED=${_openssl_ut_no_asm}"
     )
+
+    # The reference of tls_handshake_it.cpp: the ClientHello of the bundled OpenSSL in a process with no driver code.
+    add_executable (clickhouse-odbc-tls-client-hello tls_client_hello.cpp)
+    target_link_libraries (clickhouse-odbc-tls-client-hello PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 endif ()
 
 function (declare_odbc_test_targets libname UNICODE)
@@ -255,6 +259,9 @@ function (declare_odbc_test_targets libname UNICODE)
         # (on Windows, curl uses Schannel).
         target_sources (${libname}-client-it PRIVATE tls_handshake_it.cpp)
         target_link_libraries (${libname}-client-it PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+        add_dependencies (${libname}-client-it clickhouse-odbc-tls-client-hello)
+        target_compile_definitions (${libname}-client-it
+            PRIVATE CH_ODBC_TEST_TLS_CLIENT_HELLO="$<TARGET_FILE:clickhouse-odbc-tls-client-hello>")
     else()
         target_link_libraries (${libname}-client-it PRIVATE ODBC::App)
     endif()

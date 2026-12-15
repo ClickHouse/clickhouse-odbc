@@ -19,9 +19,11 @@
 // the negotiated group is one of those key shares (X25519MLKEM768 and X25519 with the default settings), or the group
 // that the server asks for in a HelloRetryRequest, and a classical service passes. A fixed group list, or a list that
 // changes the Groups of the OpenSSL configuration, fails also when the service is classical. The test makes one query,
-// and requires one TLS connection for it. The baseline reads the OpenSSL configuration that the process loaded, so a
-// driver that ignores the Groups of the configuration needs a test that sets them before the first connection of its
-// process.
+// and requires one TLS connection for it. The reference ClientHello comes from a new process that runs no driver code
+// (tls_client_hello.cpp), with the environment of the start of this program: a group setting that the driver code makes
+// for its process (an OpenSSL configuration that it loads, or an OPENSSL_CONF that it sets) changes a new SSL_CTX of this
+// process too, but not the reference. Both processes read the same OpenSSL configuration file, so a driver that ignores
+// the Groups of the configuration needs a test that sets them before the first connection of its process.
 //
 // Linux and macOS only: on Windows, curl uses Schannel.
 
@@ -30,16 +32,21 @@
 #include "driver/statement.h"
 #include "driver/test/gtest_env.h"
 
-#include <openssl/bio.h>
 #include <openssl/crypto.h>
 #include <openssl/ssl.h>
 #include <gtest/gtest.h>
 
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <iostream>
 #include <map>
@@ -49,6 +56,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+extern char ** environ;
 
 namespace {
 
@@ -238,36 +247,113 @@ std::vector<Handshake> takeHandshakes() {
     return std::exchange(handshakes, {});
 }
 
-// The ClientHello of a new SSL_CTX of the bundled OpenSSL: the default groups of the library, or the Groups of the
-// system_default section of the OpenSSL configuration (/etc/ssl/openssl.cnf, or OPENSSL_CONF) that the process loaded.
-// The ClientHello goes to a memory BIO, not to a server. Empty if the callbacks did not see it.
-std::optional<Offer> libraryOffer() {
-    takeHandshakes();
-    std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> context(SSL_CTX_new(TLS_client_method()), &SSL_CTX_free);
-    if (!context)
-        return std::nullopt;
-    std::unique_ptr<SSL, decltype(&SSL_free)> ssl(SSL_new(context.get()), &SSL_free);
-    BIO * read_bio = BIO_new(BIO_s_mem());
-    BIO * write_bio = BIO_new(BIO_s_mem());
-    if (!ssl || !read_bio || !write_bio) {
-        BIO_free(read_bio);
-        BIO_free(write_bio);
-        return std::nullopt;
-    }
-    SSL_set_bio(ssl.get(), read_bio, write_bio);
-    SSL_set_connect_state(ssl.get());
-    SSL_do_handshake(ssl.get()); // sends the ClientHello, then waits for the server, which never answers
+// The environment of the start of this program: the driver code can change it later.
+const std::vector<std::string> start_environment = [] {
+    std::vector<std::string> variables;
+    for (char ** variable = environ; variable != nullptr && *variable != nullptr; ++variable)
+        variables.emplace_back(*variable);
+    return variables;
+}();
 
-    const auto probe = takeHandshakes();
-    if (probe.size() != 1)
+// The output of tls_client_hello.cpp.
+struct Reference {
+    Offer offer;               // of a new SSL_CTX of the bundled OpenSSL
+    bool hybrid_group = false; // the bundled OpenSSL has X25519MLKEM768, whatever the OpenSSL configuration says
+};
+
+std::optional<std::vector<unsigned char>> fromHex(const std::string & hex) {
+    const auto digit = [](char c) -> int {
+        if (c >= '0' && c <= '9')
+            return c - '0';
+        if (c >= 'a' && c <= 'f')
+            return c - 'a' + 10;
+        return -1;
+    };
+    if (hex.size() % 2 != 0)
         return std::nullopt;
-    return probe.front().offer;
+    std::vector<unsigned char> bytes;
+    for (std::size_t i = 0; i < hex.size(); i += 2) {
+        const int high = digit(hex[i]);
+        const int low = digit(hex[i + 1]);
+        if (high < 0 || low < 0)
+            return std::nullopt;
+        bytes.push_back(static_cast<unsigned char>(high * 16 + low));
+    }
+    return bytes;
 }
 
-// Whether the bundled OpenSSL has the group X25519MLKEM768, whatever the OpenSSL configuration says.
-bool libraryHasTheHybridGroup() {
-    std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> context(SSL_CTX_new(TLS_client_method()), &SSL_CTX_free);
-    return context && SSL_CTX_set1_groups_list(context.get(), "X25519MLKEM768") == 1;
+// Runs tls_client_hello.cpp with the environment of the start of this program. Empty, with the reason in `error`, if
+// it cannot be run or read.
+std::optional<Reference> referenceOf(std::string & error) {
+    int out[2];
+    if (pipe(out) != 0) {
+        error = std::string("pipe() failed: ") + std::strerror(errno);
+        return std::nullopt;
+    }
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, out[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&actions, out[0]);
+    posix_spawn_file_actions_addclose(&actions, out[1]);
+
+    std::string path = CH_ODBC_TEST_TLS_CLIENT_HELLO;
+    std::vector<char *> argv{path.data(), nullptr};
+    std::vector<std::string> variables = start_environment;
+    std::vector<char *> envp;
+    for (auto & variable : variables)
+        envp.push_back(variable.data());
+    envp.push_back(nullptr);
+
+    pid_t pid = 0;
+    const int rc = posix_spawn(&pid, path.c_str(), &actions, nullptr, argv.data(), envp.data());
+    posix_spawn_file_actions_destroy(&actions);
+    close(out[1]);
+    if (rc != 0) {
+        close(out[0]);
+        error = "cannot run " + path + ": " + std::strerror(rc);
+        return std::nullopt;
+    }
+
+    std::string output;
+    char buffer[4096];
+    for (;;) {
+        const auto count = read(out[0], buffer, sizeof(buffer));
+        if (count > 0)
+            output.append(buffer, static_cast<std::size_t>(count));
+        else if (count == 0 || errno != EINTR)
+            break;
+    }
+    close(out[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        error = path + " failed (status " + std::to_string(status) + ")";
+        return std::nullopt;
+    }
+
+    std::optional<std::vector<unsigned char>> client_hello;
+    std::optional<bool> hybrid_group;
+    std::size_t begin = 0;
+    while (begin < output.size()) {
+        auto end = output.find('\n', begin);
+        if (end == std::string::npos)
+            end = output.size();
+        const auto line = output.substr(begin, end - begin);
+        begin = end + 1;
+        if (line.rfind("client_hello ", 0) == 0)
+            client_hello = fromHex(line.substr(std::string("client_hello ").size()));
+        else if (line == "hybrid_group 0" || line == "hybrid_group 1")
+            hybrid_group = (line.back() == '1');
+    }
+    std::optional<Offer> offer;
+    if (client_hello)
+        offer = offerOf(client_hello->data(), client_hello->size());
+    if (!offer || !hybrid_group) {
+        error = "cannot read the output of " + path;
+        return std::nullopt;
+    }
+    return Reference{*offer, *hybrid_group};
 }
 
 // `<provider>/<region>` of a Cloud host name `<id>.<region>.<provider>.clickhouse.cloud`, else "unknown" (also for the
@@ -392,6 +478,11 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
         << "CH_EXPECT_HYBRID_KEX must be empty, 0 or 1, not " << strict_value;
     const bool strict = (strict_value == "1");
 
+    std::string reference_error;
+    const auto reference = referenceOf(reference_error);
+    ASSERT_TRUE(reference.has_value()) << "no reference ClientHello: " << reference_error;
+    const bool reference_offers_hybrid = offersGroup(reference->offer, X25519MLKEM768);
+
     // A DSN can turn VerifyConnectionEarly on: then the connect would send a request before the test knows the host name,
     // which it removes from the error messages. With it off, the handshake happens at the `SELECT 1` below. DriverLog=no:
     // the driver log has the host name. (The driver code of this program has its own Driver object, so the log of the
@@ -410,13 +501,10 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
     const auto host = uri.getHost();
     const auto cloud = cloudOf(host);
 
-    const auto library_offer = libraryOffer();
-    ASSERT_TRUE(library_offer.has_value()) << "the callbacks did not read the ClientHello of a new SSL_CTX";
-    const bool library_offers_hybrid = offersGroup(*library_offer, X25519MLKEM768);
-    const bool library_has_hybrid = libraryHasTheHybridGroup();
-
     // The deadline of the connect and the TLS handshake is the Timeout of the DSN (CURLOPT_CONNECTTIMEOUT, 30 s by
-    // default); the Cloud DSNs do not set it.
+    // default); the Cloud DSNs do not set it. The driver does not send a failed request again (Statement::sendParamSet),
+    // so a stalled handshake fails in one deadline.
+    takeHandshakes(); // only the TLS connections of the query
     std::string query_error;
     try {
         auto & statement = connection.allocateChild<Statement>();
@@ -444,9 +532,9 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
         const bool hybrid_offered = (handshake.offer && offersGroup(*handshake.offer, X25519MLKEM768));
         std::string hybrid_support = "yes";
         if (!hybrid_offered) {
-            if (library_offers_hybrid)
+            if (reference_offers_hybrid)
                 hybrid_support = "no:not-offered-by-the-driver";
-            else if (!library_has_hybrid)
+            else if (!reference->hybrid_group)
                 hybrid_support = "no:not-in-the-bundled-openssl";
             else
                 hybrid_support = "no:not-in-the-groups-of-the-openssl-configuration";
@@ -466,10 +554,11 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
     ASSERT_TRUE(handshake.offer.has_value()) << "the callbacks did not read the ClientHello of the driver";
 
     EXPECT_EQ(handshake.version, "TLSv1.3");
-    // The driver does not change the groups of the bundled OpenSSL: it does not stop the hybrid key exchange.
-    EXPECT_TRUE(*handshake.offer == *library_offer)
-        << "the driver offers " << offerText(*handshake.offer) << "; a new SSL_CTX of the bundled OpenSSL offers "
-        << offerText(*library_offer);
+    // The driver does not change the groups of the bundled OpenSSL: it does not stop the hybrid key exchange. With no
+    // Groups in the OpenSSL configuration (the CI hosts), it sends key shares for X25519MLKEM768 and X25519.
+    EXPECT_TRUE(*handshake.offer == reference->offer)
+        << "the driver offers " << offerText(*handshake.offer) << "; a new SSL_CTX of the bundled OpenSSL in a new "
+        << "process offers " << offerText(reference->offer);
 
     if (strict) {
         EXPECT_EQ(groupName(handshake.group), "X25519MLKEM768") << "CH_EXPECT_HYBRID_KEX=1";
