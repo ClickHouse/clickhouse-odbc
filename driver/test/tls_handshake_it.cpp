@@ -20,7 +20,8 @@
 // that the server asks for in a HelloRetryRequest, and a classical service passes. A fixed group list, or a list that
 // changes the Groups of the OpenSSL configuration, fails also when the service is classical. The test makes one query,
 // and requires one TLS connection for it. The baseline reads the OpenSSL configuration that the process loaded, so a
-// driver that ignores the Groups of the configuration is a case of tls_it.cpp (HybridOnlyGroupsX25519), which sets one.
+// driver that ignores the Groups of the configuration needs a test that sets them before the first connection of its
+// process.
 //
 // Linux and macOS only: on Windows, curl uses Schannel.
 
@@ -305,36 +306,58 @@ std::string toLower(std::string text) {
     return text;
 }
 
-// An error message of the driver that is safe for the log: without the host name (in any case), without another
-// Cloud host name (for example of a certificate or a redirect), and without the text of the server: the body of an
-// error response, or an exception in the response (it can name the user and the identity provider).
+// An error message of the driver that is safe for the log: without the text of the server (the body of an error
+// response, or an exception in the response: it can name the user and the identity provider), without URLs, and
+// without host names: the host of the DSN (in any case), and every name with a dot (a redirect target, a certificate
+// name, an address).
 std::string safeError(std::string text, const std::string & host) {
     for (const std::string marker : {"Received error:", "ClickHouse exception:"}) {
         if (const auto pos = text.find(marker); pos != std::string::npos)
             text = text.substr(0, pos + marker.size()) + " (the text of the server is left out)";
     }
 
-    static const std::string placeholder = "<host>";
     const auto lower_host = toLower(host);
     if (!lower_host.empty()) {
         for (auto pos = toLower(text).find(lower_host); pos != std::string::npos;
-             pos = toLower(text).find(lower_host, pos + placeholder.size()))
-            text.replace(pos, lower_host.size(), placeholder);
+             pos = toLower(text).find(lower_host, pos + std::string("<host>").size()))
+            text.replace(pos, lower_host.size(), "<host>");
     }
 
-    static const std::string cloud_suffix = ".clickhouse.cloud";
+    // A URL up to the next space or quote, then each run of name characters with a dot inside it.
+    const auto is_url_char = [](char c) { return c != ' ' && c != '\n' && c != '\'' && c != '"'; };
     const auto is_name_char = [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '*';
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '*';
     };
-    for (auto pos = toLower(text).find(cloud_suffix); pos != std::string::npos;
-         pos = toLower(text).find(cloud_suffix, pos)) {
-        auto start = pos;
-        while (start > 0 && is_name_char(text[start - 1]))
-            --start;
-        text.replace(start, pos + cloud_suffix.size() - start, placeholder);
-        pos = start + placeholder.size();
+    std::string result;
+    for (std::size_t pos = 0; pos < text.size();) {
+        if (text.compare(pos, 3, "://") == 0) {
+            // "<scheme>://...": the scheme is already in `result`; drop it and the rest of the URL.
+            while (!result.empty() && ((result.back() >= 'a' && result.back() <= 'z') || (result.back() >= 'A' && result.back() <= 'Z')))
+                result.pop_back();
+            for (pos += 3; pos < text.size() && is_url_char(text[pos]); ++pos) {
+            }
+            result += "<url>";
+            continue;
+        }
+        if (!is_name_char(text[pos])) {
+            result += text[pos++];
+            continue;
+        }
+        auto end = pos;
+        while (end < text.size() && is_name_char(text[end]))
+            ++end;
+        auto name_end = end;
+        while (name_end > pos && text[name_end - 1] == '.') // a full stop after a word
+            --name_end;
+        const auto name = text.substr(pos, name_end - pos);
+        if (name.find('.') != std::string::npos && name.front() != '.')
+            result += "<host>";
+        else
+            result += name;
+        result += text.substr(name_end, end - name_end);
+        pos = end;
     }
-    return text;
+    return result;
 }
 
 // The name of the group as in the PQ-TLS lines of the other clients: OpenSSL reports X25519 as "x25519".
