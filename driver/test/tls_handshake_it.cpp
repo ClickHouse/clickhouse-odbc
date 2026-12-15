@@ -4,18 +4,22 @@
 // The test skips unless CH_ODBC_TEST_TLS_HANDSHAKE=1 and the DSN uses https. test/run_cloud_tests.sh sets the variable
 // for the Cloud steps of .github/workflows/Linux.yml and macOS.yml, and prints the PQ-TLS lines of the test. Cloud is
 // rolling out X25519MLKEM768 with X25519 as the fallback, and a service can be classical, so the test passes with any
-// group of a TLS 1.3 handshake. With CH_EXPECT_HYBRID_KEX=1 (from the repository variable of the same name), it requires
-// X25519MLKEM768. It skips that part only for an OpenSSL before 3.5, which has no hybrid group: an OpenSSL configuration
-// that leaves the group out makes it fail. A shard that fails runs once more (run_cloud_tests.sh), so in strict mode one
-// hybrid handshake in two attempts passes.
+// group of a TLS 1.3 handshake, if the driver offers the groups of the bundled OpenSSL. With CH_EXPECT_HYBRID_KEX=1
+// (from the repository variable of the same name), it requires X25519MLKEM768. It skips that part only for an OpenSSL
+// before 3.5, which has no hybrid group: an OpenSSL configuration that leaves the group out makes it fail.
 //
 // The other tests of this program call the driver library through the Driver Manager, and a test cannot reach the
 // copy of curl and OpenSSL in that library. So this test connects with the Connection class of the driver, which is
 // linked into this program (as in connection_ut.cpp): the same code, with the settings of the DSN, sends `SELECT 1`
-// through curl and the bundled OpenSSL. An OpenSSL ex_data index for SSL_CTX objects sets two callbacks on each SSL_CTX
-// that curl makes: one reads the ClientHello that the driver sends, the other the version and the group at the end of
-// the handshake. They only read: the driver sets no callbacks of its own (curl sets a message callback only for
-// CURLOPT_VERBOSE).
+// through curl and the bundled OpenSSL. OpenSSL ex_data indexes set two callbacks on each SSL_CTX that curl makes: one
+// reads the ClientHello that the driver sends, the other the version and the group at the end of the handshake. They
+// only read: the driver sets no callbacks of its own (curl sets a message callback only for CURLOPT_VERBOSE).
+//
+// The driver must offer the same groups and key shares, in the same order, as a new SSL_CTX of the bundled OpenSSL. So
+// the negotiated group is one of those key shares (X25519MLKEM768 and X25519 with the default settings), or the group
+// that the server asks for in a HelloRetryRequest, and a classical service passes. A fixed group list, or a list that
+// changes the Groups of the OpenSSL configuration, fails also when the service is classical. The test makes one query,
+// and requires one TLS connection for it.
 //
 // Linux and macOS only: on Windows, curl uses Schannel.
 
@@ -29,8 +33,10 @@
 #include <openssl/ssl.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <iostream>
@@ -39,6 +45,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -86,78 +93,129 @@ private:
     std::size_t pos = 0;
 };
 
-// Whether a ClientHello (the handshake message, with its header) lists `group` in its supported_groups extension
-// (RFC 8446, sections 4.1.2 and 4.2.7).
-bool offersGroup(const unsigned char * data, std::size_t size, std::size_t group) {
+// The groups that a ClientHello offers: its supported_groups and key_share extensions (RFC 8446, sections 4.2.7 and
+// 4.2.8), in their order.
+struct Offer {
+    std::vector<std::size_t> groups;
+    std::vector<std::size_t> key_shares;
+
+    bool operator==(const Offer &) const = default;
+};
+
+// The groups of a ClientHello (the handshake message, with its header). Empty if it cannot be read.
+std::optional<Offer> offerOf(const unsigned char * data, std::size_t size) {
     Reader message(data, size);
     Reader hello;
     Reader ignored;
     Reader extensions;
     std::size_t type = 0;
     if (!message.read(1, type) || type != SSL3_MT_CLIENT_HELLO || !message.vector(3, hello))
-        return false;
+        return std::nullopt;
     if (!hello.skip(2 + 32)            // legacy_version, random
         || !hello.vector(1, ignored)   // legacy_session_id
         || !hello.vector(2, ignored)   // cipher_suites
         || !hello.vector(1, ignored)   // legacy_compression_methods
         || !hello.vector(2, extensions))
-        return false;
+        return std::nullopt;
 
+    Offer offer;
     while (!extensions.empty()) {
         std::size_t extension_type = 0;
         Reader extension;
         if (!extensions.read(2, extension_type) || !extensions.vector(2, extension))
-            return false;
-        if (extension_type != TLSEXT_TYPE_supported_groups)
-            continue;
+            return std::nullopt;
 
-        Reader groups;
-        if (!extension.vector(2, groups))
-            return false;
-        while (!groups.empty()) {
-            std::size_t id = 0;
-            if (!groups.read(2, id))
-                return false;
-            if (id == group)
-                return true;
+        if (extension_type == TLSEXT_TYPE_supported_groups) {
+            Reader groups;
+            if (!extension.vector(2, groups))
+                return std::nullopt;
+            while (!groups.empty()) {
+                std::size_t id = 0;
+                if (!groups.read(2, id))
+                    return std::nullopt;
+                offer.groups.push_back(id);
+            }
         }
-        return false;
+        else if (extension_type == TLSEXT_TYPE_key_share) {
+            Reader shares;
+            if (!extension.vector(2, shares))
+                return std::nullopt;
+            while (!shares.empty()) {
+                std::size_t id = 0;
+                if (!shares.read(2, id) || !shares.vector(2, ignored))
+                    return std::nullopt;
+                offer.key_shares.push_back(id);
+            }
+        }
     }
-    return false;
+    return offer;
 }
 
+bool offersGroup(const Offer & offer, std::size_t group) {
+    return std::find(offer.groups.begin(), offer.groups.end(), group) != offer.groups.end();
+}
+
+// The names of the groups of the default list of OpenSSL 3.5, for the failure messages; other groups as code points.
+std::string groupList(const std::vector<std::size_t> & ids) {
+    static const std::map<std::size_t, std::string> names{
+        {0x11EB, "SecP256r1MLKEM768"}, {0x11EC, "X25519MLKEM768"}, {0x11ED, "SecP384r1MLKEM1024"}, {0x001D, "X25519"},
+        {0x001E, "X448"}, {0x0017, "secp256r1"}, {0x0018, "secp384r1"}, {0x0019, "secp521r1"}, {0x0100, "ffdhe2048"},
+        {0x0101, "ffdhe3072"}, {0x0102, "ffdhe4096"}, {0x0103, "ffdhe6144"}, {0x0104, "ffdhe8192"}};
+    std::string list;
+    for (const auto id : ids) {
+        if (!list.empty())
+            list += ":";
+        if (const auto it = names.find(id); it != names.end()) {
+            list += it->second;
+        }
+        else {
+            char code[8];
+            std::snprintf(code, sizeof(code), "0x%04zx", id);
+            list += code;
+        }
+    }
+    return "[" + list + "]";
+}
+
+std::string offerText(const Offer & offer) {
+    return "supported_groups " + groupList(offer.groups) + ", key_share " + groupList(offer.key_shares);
+}
+
+// One TLS connection: it sent a ClientHello.
 struct Handshake {
-    bool hybrid_offered = false; // the ClientHello lists X25519MLKEM768
-    std::string version;         // SSL_get_version()
-    std::string group;           // SSL_get0_group_name()
+    std::optional<Offer> offer; // of the first ClientHello (after a HelloRetryRequest, the client sends a second one)
+    bool finished = false;
+    std::string version;        // SSL_get_version()
+    std::string group;          // SSL_get0_group_name()
 };
 
 std::mutex handshakes_mutex;
-std::map<const SSL *, Handshake> started_handshakes; // a ClientHello was sent, the handshake did not finish yet
-std::vector<Handshake> finished_handshakes;
+std::vector<Handshake> handshakes;                 // in the order of their first ClientHello
+std::map<const SSL *, std::size_t> live_handshakes; // the SSL object of a connection -> its index in `handshakes`
 
 void onMessage(int write_p, int, int content_type, const void * buf, std::size_t len, SSL * ssl, void *) {
     const auto * data = static_cast<const unsigned char *>(buf);
     if (!write_p || content_type != SSL3_RT_HANDSHAKE || len == 0 || data[0] != SSL3_MT_CLIENT_HELLO)
         return;
-    const bool offered = offersGroup(data, len, X25519MLKEM768);
     std::lock_guard lock(handshakes_mutex);
-    started_handshakes[ssl].hybrid_offered = offered; // after a HelloRetryRequest, the second ClientHello
+    if (live_handshakes.find(ssl) != live_handshakes.end())
+        return; // the second ClientHello, after a HelloRetryRequest
+    live_handshakes[ssl] = handshakes.size();
+    handshakes.emplace_back().offer = offerOf(data, len);
 }
 
 void onInfo(const SSL * ssl, int where, int) {
     if (!(where & SSL_CB_HANDSHAKE_DONE))
         return;
     std::lock_guard lock(handshakes_mutex);
-    const auto it = started_handshakes.find(ssl);
-    if (it == started_handshakes.end())
+    const auto it = live_handshakes.find(ssl);
+    if (it == live_handshakes.end() || handshakes[it->second].finished)
         return;
-    Handshake handshake = it->second;
-    started_handshakes.erase(it);
+    auto & handshake = handshakes[it->second];
+    handshake.finished = true;
     handshake.version = SSL_get_version(ssl);
     const char * group = SSL_get0_group_name(const_cast<SSL *>(ssl));
     handshake.group = (group ? group : "");
-    finished_handshakes.push_back(handshake);
 }
 
 void onNewContext(void * parent, void *, CRYPTO_EX_DATA *, int, long, void *) {
@@ -166,11 +224,23 @@ void onNewContext(void * parent, void *, CRYPTO_EX_DATA *, int, long, void *) {
     SSL_CTX_set_info_callback(context, onInfo);
 }
 
-// Whether a ClientHello of a new SSL_CTX of the bundled OpenSSL lists X25519MLKEM768. Its groups are the default
-// groups of the library, or the Groups of the system_default section of the OpenSSL configuration
-// (/etc/ssl/openssl.cnf, or OPENSSL_CONF), for the driver too. The ClientHello goes to a memory BIO, not to a server.
-// Empty if the callbacks did not see it.
-std::optional<bool> libraryOffersTheHybridGroup() {
+// A new SSL object can have the address of one that was freed: it is a new connection.
+void onNewSsl(void * parent, void *, CRYPTO_EX_DATA *, int, long, void *) {
+    std::lock_guard lock(handshakes_mutex);
+    live_handshakes.erase(static_cast<const SSL *>(parent));
+}
+
+std::vector<Handshake> takeHandshakes() {
+    std::lock_guard lock(handshakes_mutex);
+    live_handshakes.clear();
+    return std::exchange(handshakes, {});
+}
+
+// The ClientHello of a new SSL_CTX of the bundled OpenSSL: the default groups of the library, or the Groups of the
+// system_default section of the OpenSSL configuration (/etc/ssl/openssl.cnf, or OPENSSL_CONF), for the driver too.
+// The ClientHello goes to a memory BIO, not to a server. Empty if the callbacks did not see it.
+std::optional<Offer> libraryOffer() {
+    takeHandshakes();
     std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> context(SSL_CTX_new(TLS_client_method()), &SSL_CTX_free);
     if (!context)
         return std::nullopt;
@@ -186,13 +256,10 @@ std::optional<bool> libraryOffersTheHybridGroup() {
     SSL_set_connect_state(ssl.get());
     SSL_do_handshake(ssl.get()); // sends the ClientHello, then waits for the server, which never answers
 
-    std::lock_guard lock(handshakes_mutex);
-    const auto it = started_handshakes.find(ssl.get());
-    if (it == started_handshakes.end())
+    const auto probe = takeHandshakes();
+    if (probe.size() != 1)
         return std::nullopt;
-    const bool offered = it->second.hybrid_offered;
-    started_handshakes.erase(it);
-    return offered;
+    return probe.front().offer;
 }
 
 // `<provider>/<region>` of a Cloud host name `<id>.<region>.<provider>.clickhouse.cloud`, else "unknown" (also for the
@@ -223,17 +290,41 @@ std::string cloudOf(std::string host) {
     return labels[2] + "/" + labels[1];
 }
 
-// An error message of the driver that is safe for the log: without the host name, and without the body of an error
-// response of the server (it can name the user and the identity provider).
+std::string toLower(std::string text) {
+    for (auto & c : text) {
+        if (c >= 'A' && c <= 'Z')
+            c = static_cast<char>(c - 'A' + 'a');
+    }
+    return text;
+}
+
+// An error message of the driver that is safe for the log: without the host name (in any case), without another
+// Cloud host name (for example of a certificate or a redirect), and without the body of an error response of the
+// server (it can name the user and the identity provider).
 std::string safeError(std::string text, const std::string & host) {
     static const std::string body_marker = "Received error:";
     if (const auto pos = text.find(body_marker); pos != std::string::npos)
         text = text.substr(0, pos) + "(the response body is left out)";
 
     static const std::string placeholder = "<host>";
-    if (!host.empty()) {
-        for (auto pos = text.find(host); pos != std::string::npos; pos = text.find(host, pos + placeholder.size()))
-            text.replace(pos, host.size(), placeholder);
+    const auto lower_host = toLower(host);
+    if (!lower_host.empty()) {
+        for (auto pos = toLower(text).find(lower_host); pos != std::string::npos;
+             pos = toLower(text).find(lower_host, pos + placeholder.size()))
+            text.replace(pos, lower_host.size(), placeholder);
+    }
+
+    static const std::string cloud_suffix = ".clickhouse.cloud";
+    const auto is_name_char = [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == '*';
+    };
+    for (auto pos = toLower(text).find(cloud_suffix); pos != std::string::npos;
+         pos = toLower(text).find(cloud_suffix, pos)) {
+        auto start = pos;
+        while (start > 0 && is_name_char(text[start - 1]))
+            --start;
+        text.replace(start, pos + cloud_suffix.size() - start, placeholder);
+        pos = start + placeholder.size();
     }
     return text;
 }
@@ -254,8 +345,10 @@ class TLSHandshakeTest
 {
 protected:
     static void SetUpTestSuite() {
-        static const int index = CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_SSL_CTX, 0, nullptr, onNewContext, nullptr, nullptr);
-        ASSERT_GE(index, 0) << "CRYPTO_get_ex_new_index() failed";
+        static const int context_index = CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_SSL_CTX, 0, nullptr, onNewContext, nullptr, nullptr);
+        ASSERT_GE(context_index, 0) << "CRYPTO_get_ex_new_index() failed";
+        static const int ssl_index = CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_SSL, 0, nullptr, onNewSsl, nullptr, nullptr);
+        ASSERT_GE(ssl_index, 0) << "CRYPTO_get_ex_new_index() failed";
     }
 };
 
@@ -267,11 +360,6 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
     ASSERT_TRUE(strict_value.empty() || strict_value == "0" || strict_value == "1")
         << "CH_EXPECT_HYBRID_KEX must be empty, 0 or 1, not " << strict_value;
     const bool strict = (strict_value == "1");
-
-    {
-        std::lock_guard lock(handshakes_mutex);
-        finished_handshakes.clear();
-    }
 
     // A DSN can turn VerifyConnectionEarly on: then the connect would send a request before the test knows the host name,
     // which it removes from the error messages. With it off, the handshake happens at the `SELECT 1` below.
@@ -290,9 +378,13 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
     const auto host = uri.getHost();
     const auto cloud = cloudOf(host);
 
-    const auto library_offers_hybrid = libraryOffersTheHybridGroup();
-    ASSERT_TRUE(library_offers_hybrid.has_value()) << "the callbacks did not see the ClientHello of a new SSL_CTX";
+    const auto library_offer = libraryOffer();
+    ASSERT_TRUE(library_offer.has_value()) << "the callbacks did not read the ClientHello of a new SSL_CTX";
+    const bool library_offers_hybrid = offersGroup(*library_offer, X25519MLKEM768);
 
+    // The deadline of the connect and the TLS handshake is the Timeout of the DSN (CURLOPT_CONNECTTIMEOUT, 30 s by
+    // default); the Cloud DSNs do not set it.
+    std::string query_error;
     try {
         auto & statement = connection.allocateChild<Statement>();
         try {
@@ -305,48 +397,52 @@ TEST_F(TLSHandshakeTest, UsesTLS13AndOffersTheHybridGroup) {
         statement.deallocateSelf();
     }
     catch (const std::exception & e) {
-        FAIL() << "SELECT 1 failed: " << safeError(e.what(), host);
+        query_error = safeError(e.what(), host);
     }
-
-    std::vector<Handshake> handshakes;
-    {
-        std::lock_guard lock(handshakes_mutex);
-        handshakes.swap(finished_handshakes);
-    }
-    ASSERT_FALSE(handshakes.empty()) << "the callbacks saw no finished TLS handshake of the driver";
+    const auto handshakes = takeHandshakes();
 
     const std::string stack = "OpenSSL " + std::to_string(OPENSSL_version_major()) + "." +
         std::to_string(OPENSSL_version_minor()) + "." + std::to_string(OPENSSL_version_patch());
     const bool openssl_has_hybrid_groups =
         (OPENSSL_version_major() > 3 || (OPENSSL_version_major() == 3 && OPENSSL_version_minor() >= 5));
 
+    // The lines first: a failure below must not hide the handshake.
     for (const auto & handshake : handshakes) {
+        if (!handshake.finished)
+            continue;
+        const bool hybrid_offered = (handshake.offer && offersGroup(*handshake.offer, X25519MLKEM768));
         std::string hybrid_support = "yes";
-        if (!handshake.hybrid_offered) {
-            if (*library_offers_hybrid)
+        if (!hybrid_offered) {
+            if (library_offers_hybrid)
                 hybrid_support = "no:not-offered-by-the-driver";
             else if (!openssl_has_hybrid_groups)
                 hybrid_support = "no:openssl-before-3.5";
             else
                 hybrid_support = "no:not-in-the-groups-of-the-openssl-configuration";
         }
-
         std::cout << "PQ-TLS protocol=https tls=" << handshake.version << " group=" << groupName(handshake.group)
                   << " hybrid_support=" << hybrid_support << " stack=" << stack << " cloud=" << cloud
                   << " strict=" << (strict ? 1 : 0) << std::endl;
-
-        if (strict && openssl_has_hybrid_groups) {
-            EXPECT_EQ(groupName(handshake.group), "X25519MLKEM768") << "CH_EXPECT_HYBRID_KEX=1, hybrid_support=" << hybrid_support;
-        }
-
-        EXPECT_EQ(handshake.version, "TLSv1.3");
-        // The driver offers the groups of the bundled OpenSSL: it does not stop the hybrid key exchange.
-        if (*library_offers_hybrid) {
-            EXPECT_TRUE(handshake.hybrid_offered) << "the bundled OpenSSL offers X25519MLKEM768, the driver does not";
-        }
     }
 
-    if (strict && !openssl_has_hybrid_groups) {
-        GTEST_SKIP() << "CH_EXPECT_HYBRID_KEX=1, but " << stack << " has no hybrid groups";
+    EXPECT_TRUE(query_error.empty()) << "SELECT 1 failed: " << query_error;
+
+    // One TLS connection for one query: a driver that connects with a classical group first, or that tries again with
+    // other settings, fails here.
+    ASSERT_EQ(handshakes.size(), 1u) << "the driver made " << handshakes.size() << " TLS connections for one query";
+    const auto & handshake = handshakes.front();
+    ASSERT_TRUE(handshake.finished) << "the TLS handshake did not finish";
+    ASSERT_TRUE(handshake.offer.has_value()) << "the callbacks did not read the ClientHello of the driver";
+
+    EXPECT_EQ(handshake.version, "TLSv1.3");
+    // The driver does not change the groups of the bundled OpenSSL: it does not stop the hybrid key exchange.
+    EXPECT_TRUE(*handshake.offer == *library_offer)
+        << "the driver offers " << offerText(*handshake.offer) << "; a new SSL_CTX of the bundled OpenSSL offers "
+        << offerText(*library_offer);
+
+    if (strict) {
+        if (!openssl_has_hybrid_groups)
+            GTEST_SKIP() << "CH_EXPECT_HYBRID_KEX=1, but " << stack << " has no hybrid groups";
+        EXPECT_EQ(groupName(handshake.group), "X25519MLKEM768") << "CH_EXPECT_HYBRID_KEX=1";
     }
 }

@@ -9,7 +9,8 @@
 # TLSHandshakeTest (driver/test/tls_handshake_it.cpp) runs with CH_ODBC_TEST_TLS_HANDSHAKE=1, which the script sets,
 # and writes a PQ-TLS line for each TLS handshake: the script prints these lines of each shard that passed. A shard in
 # which the test ran but wrote no line (it skipped) gives a warning; with CH_EXPECT_HYBRID_KEX=1, the shard fails, so that
-# a strict run cannot pass when the test ran and skipped. (A GTEST_FILTER can leave the test out of a run.)
+# a strict run cannot pass when the test ran and skipped. (A GTEST_FILTER can leave the test out of a run.) The second
+# attempt of a shard does not hide a handshake of the first one: a service can use another group on each connection.
 #
 # Usage, from the build directory: run_cloud_tests.sh <shards> <test program directory> <DSN>...
 set -uo pipefail
@@ -28,6 +29,20 @@ run_shard() {
     GTEST_COLOR=no GTEST_BRIEF=0 GTEST_TOTAL_SHARDS=$shards GTEST_SHARD_INDEX=$index "$bindir/$program" "$dsn $index" > "$log" 2>&1
 }
 
+# The checks of TLSHandshakeTest that depend on the service, for the PQ-TLS lines of a shard that runs once more.
+check_handshakes() {
+    local log=$1 label=$2 line
+    while IFS= read -r line; do
+        if [[ $line != *" tls=TLSv1.3 "* ]]; then
+            echo "::error::$label: a TLS handshake did not use TLS 1.3"
+            failed=1
+        elif [[ ${CH_EXPECT_HYBRID_KEX:-} == 1 && $line != *" group=X25519MLKEM768 "* && $line != *" hybrid_support=no:openssl-before-3.5 "* ]]; then
+            echo "::error::$label: a TLS handshake did not use X25519MLKEM768, and CH_EXPECT_HYBRID_KEX=1"
+            failed=1
+        fi
+    done < <(grep '^PQ-TLS ' "$log")
+}
+
 for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-odbc-nano-it; do
     for dsn in "$@"; do
         start=$SECONDS
@@ -42,6 +57,7 @@ for program in clickhouse-odbc-client-it clickhouse-odbcw-client-it clickhouse-o
                 echo "::group::$program, $dsn, shard $i: failed, runs once more"
                 cat "$log"
                 echo "::endgroup::"
+                check_handshakes "$log" "$program, $dsn, shard $i, first attempt"
                 if ! run_shard "$program" "$dsn" "$i" "$log"; then
                     echo "$program, $dsn, shard $i: failed again"
                     cat "$log"
