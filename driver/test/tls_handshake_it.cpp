@@ -20,9 +20,9 @@
 // that the server asks for in a HelloRetryRequest, and a classical service passes. A fixed group list, or a list that
 // changes the Groups of the OpenSSL configuration, fails also when the service is classical. The test makes one query,
 // and requires one TLS connection for it. The reference ClientHello comes from a new process that runs no driver code
-// (tls_client_hello.cpp), with the environment of the start of this program: a group setting that the driver code makes
-// for its process (an OpenSSL configuration that it loads, or an OPENSSL_CONF that it sets) changes a new SSL_CTX of this
-// process too, but not the reference. Both processes read the same OpenSSL configuration file, so a driver that ignores
+// (tls_client_hello.cpp), with the environment that this program got from its parent: a group setting that the driver
+// code makes for its process (an OpenSSL configuration that it loads, or an OPENSSL_CONF that it sets, also in a static
+// initializer) changes a new SSL_CTX of this process too, but not the reference. Both processes read the same OpenSSL configuration file, so a driver that ignores
 // the Groups of the configuration needs a test that sets them before the first connection of its process.
 //
 // Linux and macOS only: on Windows, curl uses Schannel.
@@ -39,6 +39,9 @@
 #include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#    include <sys/sysctl.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -48,7 +51,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -56,8 +61,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-extern char ** environ;
 
 namespace {
 
@@ -247,13 +250,66 @@ std::vector<Handshake> takeHandshakes() {
     return std::exchange(handshakes, {});
 }
 
-// The environment of the start of this program: the driver code can change it later.
-const std::vector<std::string> start_environment = [] {
+// The environment that this program got from its parent, from the memory of the process where exec put it (Linux:
+// /proc/self/environ; macOS: KERN_PROCARGS2): setenv() does not change it, also when driver code calls it in a static
+// initializer that runs before the code of this file. Empty, with the reason in `error`, if it cannot be read.
+std::optional<std::vector<std::string>> parentEnvironment(std::string & error) {
+    std::string block; // the variables, each with a NUL after it
+#if defined(__APPLE__)
+    int argmax = 0;
+    std::size_t size = sizeof(argmax);
+    int argmax_name[] = {CTL_KERN, KERN_ARGMAX};
+    if (sysctl(argmax_name, 2, &argmax, &size, nullptr, 0) != 0 || argmax <= 0) {
+        error = std::string("sysctl(KERN_ARGMAX) failed: ") + std::strerror(errno);
+        return std::nullopt;
+    }
+    std::vector<char> arguments(static_cast<std::size_t>(argmax));
+    size = arguments.size();
+    int arguments_name[] = {CTL_KERN, KERN_PROCARGS2, static_cast<int>(getpid())};
+    int argc = 0;
+    if (sysctl(arguments_name, 3, arguments.data(), &size, nullptr, 0) != 0 || size < sizeof(argc)) {
+        error = std::string("sysctl(KERN_PROCARGS2) failed: ") + std::strerror(errno);
+        return std::nullopt;
+    }
+    // argc, the path of the executable, NULs, the argc arguments, then the variables; an empty string ends them.
+    std::memcpy(&argc, arguments.data(), sizeof(argc));
+    std::size_t pos = sizeof(argc);
+    while (pos < size && arguments[pos] != '\0')
+        ++pos;
+    while (pos < size && arguments[pos] == '\0')
+        ++pos;
+    for (int i = 0; i < argc && pos < size; ++i) {
+        while (pos < size && arguments[pos] != '\0')
+            ++pos;
+        ++pos;
+    }
+    std::size_t end = pos;
+    while (end < size && arguments[end] != '\0') {
+        while (end < size && arguments[end] != '\0')
+            ++end;
+        ++end;
+    }
+    if (pos < size)
+        block.assign(arguments.data() + pos, std::min(end, size) - pos);
+#else
+    std::ifstream file("/proc/self/environ", std::ios::binary);
+    if (!file) {
+        error = "cannot open /proc/self/environ";
+        return std::nullopt;
+    }
+    block.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+#endif
     std::vector<std::string> variables;
-    for (char ** variable = environ; variable != nullptr && *variable != nullptr; ++variable)
-        variables.emplace_back(*variable);
+    for (std::size_t begin = 0; begin < block.size();) {
+        auto end = block.find('\0', begin);
+        if (end == std::string::npos)
+            end = block.size();
+        if (end > begin && block.find('=', begin) < end)
+            variables.emplace_back(block, begin, end - begin);
+        begin = end + 1;
+    }
     return variables;
-}();
+}
 
 // The output of tls_client_hello.cpp.
 struct Reference {
@@ -282,9 +338,13 @@ std::optional<std::vector<unsigned char>> fromHex(const std::string & hex) {
     return bytes;
 }
 
-// Runs tls_client_hello.cpp with the environment of the start of this program. Empty, with the reason in `error`, if
-// it cannot be run or read.
+// Runs tls_client_hello.cpp with the environment that this program got from its parent. Empty, with the reason in
+// `error`, if it cannot be run or read.
 std::optional<Reference> referenceOf(std::string & error) {
+    auto variables = parentEnvironment(error);
+    if (!variables)
+        return std::nullopt;
+
     int out[2];
     if (pipe(out) != 0) {
         error = std::string("pipe() failed: ") + std::strerror(errno);
@@ -298,9 +358,8 @@ std::optional<Reference> referenceOf(std::string & error) {
 
     std::string path = CH_ODBC_TEST_TLS_CLIENT_HELLO;
     std::vector<char *> argv{path.data(), nullptr};
-    std::vector<std::string> variables = start_environment;
     std::vector<char *> envp;
-    for (auto & variable : variables)
+    for (auto & variable : *variables)
         envp.push_back(variable.data());
     envp.push_back(nullptr);
 
@@ -327,8 +386,12 @@ std::optional<Reference> referenceOf(std::string & error) {
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
+    if (WIFSIGNALED(status)) {
+        error = path + " was stopped by signal " + std::to_string(WTERMSIG(status));
+        return std::nullopt;
+    }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        error = path + " failed (status " + std::to_string(status) + ")";
+        error = path + " failed (exit status " + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + ")";
         return std::nullopt;
     }
 

@@ -1,7 +1,8 @@
 // The ClientHello of a new SSL_CTX of the bundled OpenSSL, for tls_handshake_it.cpp: its reference. This program runs
-// no driver code, so a setting that the driver code makes for its process (an OpenSSL configuration that it loads, or
-// an OPENSSL_CONF that it sets) cannot change it. It loads the OpenSSL configuration as each process does (OPENSSL_CONF,
-// else the default file of the bundled OpenSSL). The ClientHello goes to a memory BIO, not to a server.
+// no driver code, and the test starts it with the environment that the test program got from its parent, so a setting
+// that the driver code makes for its process (an OpenSSL configuration that it loads, or an OPENSSL_CONF that it sets)
+// cannot change it. It loads the OpenSSL configuration as each process does (OPENSSL_CONF, else the default file of the
+// bundled OpenSSL). The ClientHello goes to a memory BIO, not to a server.
 //
 // Output, on stdout:
 //   client_hello <the handshake message, in hex>
