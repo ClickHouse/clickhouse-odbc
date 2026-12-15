@@ -489,3 +489,39 @@ TEST_F(StatementParametersTest, MarkersInQuotedTextAndComments) {
         ASSERT_FALSE(reader.fetch());
     }
 }
+
+TEST_F(StatementParametersTest, GlobalVariablesAreNotMarkers) {
+    auto direct_query = fromUTF8<PTChar>("SELECT @@version AS v, globalVariable('version') AS g");
+    STMT_OK(SQLExecDirect(hstmt, ptcharCast(direct_query.data()), SQL_NTS));
+
+    {
+        ResultSetReader reader{hstmt};
+        ASSERT_TRUE(reader.fetch());
+        const auto version = reader.getData<std::string>("v");
+        ASSERT_TRUE(version.has_value());
+        EXPECT_FALSE(version->empty());
+        EXPECT_EQ(version, reader.getData<std::string>("g"));
+        ASSERT_FALSE(reader.fetch());
+    }
+    STMT_OK(SQLFreeStmt(hstmt, SQL_CLOSE));
+
+    SQLINTEGER value = 5;
+    SQLLEN value_ind = 0;
+    SQLSMALLINT param_count = 0;
+
+    auto prepared_query = fromUTF8<PTChar>(
+        "SELECT @@max_allowed_packet = globalVariable('max_allowed_packet') AS same, ? AS p");
+    STMT_OK(SQLPrepare(hstmt, ptcharCast(prepared_query.data()), SQL_NTS));
+    STMT_OK(SQLNumParams(hstmt, &param_count));
+    ASSERT_EQ(param_count, 1);
+    STMT_OK(SQLBindParameter(hstmt, 1, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0, &value, 0, &value_ind));
+    STMT_OK(SQLExecute(hstmt));
+
+    {
+        ResultSetReader reader{hstmt};
+        ASSERT_TRUE(reader.fetch());
+        EXPECT_EQ(reader.getData<SQLINTEGER>("same"), 1);
+        EXPECT_EQ(reader.getData<SQLINTEGER>("p"), 5);
+        ASSERT_FALSE(reader.fetch());
+    }
+}

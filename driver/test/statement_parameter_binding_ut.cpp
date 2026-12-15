@@ -411,6 +411,13 @@ INSTANTIATE_TEST_SUITE_P(Markers, StatementParameterMarkersTest,
         // A backslash escapes one character: the second '@' of "@@" starts a marker.
         { R"(SELECT \@@p)", R"(SELECT \@{p:Nullable(Nothing)})", 1 },
         { R"(SELECT \@p)", R"(SELECT \@p)", 0 },
+        // "@@name" is a global variable of the server, not a marker.
+        { "SELECT @@version", "SELECT @@version", 0 },
+        { "SELECT @@p", "SELECT @@p", 0 },
+        { "SELECT @@ version, @@global.version, @@session.max_allowed_packet",
+          "SELECT @@ version, @@global.version, @@session.max_allowed_packet", 0 },
+        { "SELECT @@version, ?, @p", "SELECT @@version, " P1 ", {p:Nullable(Nothing)}", 2 },
+        { R"(SELECT \\@@p)", R"(SELECT \\@@p)", 0 },
     }));
 
 #undef P1
