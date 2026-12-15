@@ -331,17 +331,22 @@ protected:
     // That is a choice of the host, so the client here selects the built-in list by name: "DEFAULT" and a new SSL_CTX
     // both take TLS_DEFAULT_GROUP_LIST of contrib/openssl/ssl/t1_lib.c.
     void expectNegotiatedGroup(const char * server_group) {
+        expectNegotiatedGroup(server_group, server_group);
+    }
+
+    // The same with a server that accepts the groups of server_groups, a list in the syntax of SSL_set1_groups_list.
+    void expectNegotiatedGroup(const char * server_groups, const char * expected_group) {
         Connection connection;
         ASSERT_TRUE(connect(connection, TLS1_3_VERSION, certificate.get(), key.get(), host_name)) << openSSLErrors();
-        ASSERT_TRUE(SSL_set1_groups_list(connection.server.get(), server_group))
-            << "the bundled OpenSSL does not have the group " << server_group << openSSLErrors();
+        ASSERT_TRUE(SSL_set1_groups_list(connection.server.get(), server_groups))
+            << "the bundled OpenSSL does not have the groups " << server_groups << openSSLErrors();
         ASSERT_TRUE(SSL_set1_groups_list(connection.client.get(), "DEFAULT"))
             << "the bundled OpenSSL does not know the group list DEFAULT, which is new in OpenSSL 3.5" << openSSLErrors();
         ASSERT_TRUE(handshake(connection.client.get(), connection.server.get()))
-            << "the default groups of the client do not include " << server_group << openSSLErrors();
+            << "the default groups of the client do not include one of " << server_groups << openSSLErrors();
         // OpenSSL compares group names without case, and reports X25519 as "x25519".
-        EXPECT_STRCASEEQ(SSL_get0_group_name(connection.client.get()), server_group);
-        EXPECT_STRCASEEQ(SSL_get0_group_name(connection.server.get()), server_group);
+        EXPECT_STRCASEEQ(SSL_get0_group_name(connection.client.get()), expected_group);
+        EXPECT_STRCASEEQ(SSL_get0_group_name(connection.server.get()), expected_group);
     }
 
     KeyPtr key;
@@ -381,6 +386,16 @@ TEST_P(BundledOpenSSLHandshake, FallsBackToX25519) {
     if (GetParam() != TLS1_3_VERSION)
         GTEST_SKIP() << "the fallback from the hybrid groups is a case of TLS 1.3 only";
     expectNegotiatedGroup("X25519");
+}
+
+TEST_P(BundledOpenSSLHandshake, PrefersTheHybridPostQuantumGroup) {
+    // A server that accepts only one group cannot show the preference of the client: a client that offers X25519 first
+    // also gets X25519MLKEM768 from it, after a HelloRetryRequest. A server with "X25519:X25519MLKEM768" accepts both
+    // with the same preference, and takes the first key share of the client that it accepts. So X25519 first in its
+    // list does not change the result, and a client that sends its X25519 key share first gets X25519.
+    if (GetParam() != TLS1_3_VERSION)
+        GTEST_SKIP() << "TLS 1.2 has no hybrid groups";
+    expectNegotiatedGroup("X25519:X25519MLKEM768", "X25519MLKEM768");
 }
 
 INSTANTIATE_TEST_SUITE_P(TLSVersions,
