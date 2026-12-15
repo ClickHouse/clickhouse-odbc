@@ -173,12 +173,13 @@ negotiates, see
   shows where the setting goes. In a `Groups` setting, `DEFAULT` is the list of groups that the driver offers with no
   `Groups` setting. With `Groups = DEFAULT`, the driver offers `X25519MLKEM768` and the default classical groups. To
   add a group, put it after `DEFAULT`. For example, for a server that supports only `SecP384r1MLKEM1024`, set
-  `Groups = DEFAULT:SecP384r1MLKEM1024`. For the post-quantum key exchange with ClickHouse, a list without `DEFAULT`
-  must include `X25519MLKEM768`. To also connect to a server without `X25519MLKEM768`, the list must include a
-  classical group that the server supports, for example `X25519`, `P-256` or `P-384`. With the list
+  `Groups = DEFAULT:SecP384r1MLKEM1024`. For the post-quantum key exchange with a ClickHouse server in its default
+  configuration, a list without `DEFAULT` must include `X25519MLKEM768`. To also connect to a server with only
+  classical groups, the list must include one of them, for example `X25519`, `P-256` or `P-384`. With the list
   `X25519MLKEM768:X25519`, a server that supports TLS 1.3 and only `P-256` or `P-384` refuses the connection. If a
   `Groups` setting names a group that the bundled OpenSSL does not know, the driver ignores the setting and gives no
-  error. It then offers its default groups.
+  error. It then offers its default groups. So, with a misspelled group name in the file of "How to require it", the
+  driver can connect with a classical group.
 
   When `OPENSSL_CONF` names the file in
   [How to require it](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography#how-to-require-it),
