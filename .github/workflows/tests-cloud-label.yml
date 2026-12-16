@@ -4,7 +4,8 @@ name: Cloud tests by label
 # this repository when a maintainer adds the tests:run-cloud label. Each call builds only the
 # configurations that run the Cloud tests: Release (Clang and GCC on Linux), and x64 on Windows.
 # The run removes the label when it ends, so to run the tests again, add the label again.
-# Without the label, the Cloud tests run after a merge to master, nightly and in a manual run.
+# Without the label, the Cloud tests run after a merge to master, nightly, in a manual run and for a
+# release (Linux and macOS).
 on:
   # Not pull_request_target: that would run the code of a fork with the secrets. pull_request gives
   # the secrets to a branch of this repository only, and the jobs below run only for such a branch.
