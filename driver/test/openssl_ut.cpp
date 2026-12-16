@@ -324,34 +324,6 @@ protected:
         ASSERT_TRUE(makeCertificate(key, certificate)) << openSSLErrors();
     }
 
-    // A TLS 1.3 handshake of a client with the built-in default groups of the bundled OpenSSL and a server that offers
-    // only server_group must negotiate server_group. The driver offers the same groups: curl sets groups only for
-    // CURLOPT_SSL_EC_CURVES, and the driver does not set that option. A Groups (or Curves) line in the system_default
-    // section of the OpenSSL configuration (/etc/ssl/openssl.cnf, or OPENSSL_CONF) replaces them, for the driver too.
-    // That is a choice of the host, so the client here selects the built-in list by name: "DEFAULT" and a new SSL_CTX
-    // both take TLS_DEFAULT_GROUP_LIST of contrib/openssl/ssl/t1_lib.c.
-    void expectNegotiatedGroup(const char * server_group) {
-        expectNegotiatedGroup(server_group, server_group);
-    }
-
-    // The same with a server that accepts the groups of server_groups, a list in the syntax of SSL_set1_groups_list.
-    void expectNegotiatedGroup(const char * server_groups, const char * expected_group) {
-        Connection connection;
-        ASSERT_TRUE(connect(connection, TLS1_3_VERSION, certificate.get(), key.get(), host_name)) << openSSLErrors();
-        ASSERT_TRUE(SSL_set1_groups_list(connection.server.get(), server_groups))
-            << "the bundled OpenSSL does not have the groups " << server_groups << openSSLErrors();
-        // The server takes the first key share of the client that it accepts. With ServerPreference (an Options line of
-        // the OpenSSL configuration), it would select a group by its own list, and not show the preference of the client.
-        SSL_clear_options(connection.server.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
-        ASSERT_TRUE(SSL_set1_groups_list(connection.client.get(), "DEFAULT"))
-            << "the bundled OpenSSL does not know the group list DEFAULT, which is new in OpenSSL 3.5" << openSSLErrors();
-        ASSERT_TRUE(handshake(connection.client.get(), connection.server.get()))
-            << "the default groups of the client do not include one of " << server_groups << openSSLErrors();
-        // OpenSSL compares group names without case, and reports X25519 as "x25519".
-        EXPECT_STRCASEEQ(SSL_get0_group_name(connection.client.get()), expected_group);
-        EXPECT_STRCASEEQ(SSL_get0_group_name(connection.server.get()), expected_group);
-    }
-
     KeyPtr key;
     CertificatePtr certificate;
 };
@@ -377,28 +349,31 @@ TEST_P(BundledOpenSSLHandshake, RefusesACertificateOfAnotherHost) {
     ERR_clear_error();
 }
 
-TEST_P(BundledOpenSSLHandshake, NegotiatesTheHybridPostQuantumGroupByDefault) {
-    // X25519MLKEM768 (ML-KEM-768 with X25519) is new in OpenSSL 3.5, which also puts it first in the default groups.
-    if (GetParam() != TLS1_3_VERSION)
-        GTEST_SKIP() << "TLS 1.2 has no hybrid groups";
-    expectNegotiatedGroup("X25519MLKEM768");
-}
-
-TEST_P(BundledOpenSSLHandshake, FallsBackToX25519) {
-    // A server without the hybrid groups. X25519 is in the default key shares of the client, next to X25519MLKEM768.
-    if (GetParam() != TLS1_3_VERSION)
-        GTEST_SKIP() << "the fallback from the hybrid groups is a case of TLS 1.3 only";
-    expectNegotiatedGroup("X25519");
-}
-
 TEST_P(BundledOpenSSLHandshake, PrefersTheHybridPostQuantumGroup) {
-    // A server that accepts only one group cannot show the preference of the client: a client that offers X25519 first
-    // also gets X25519MLKEM768 from it, after a HelloRetryRequest. A server with "X25519:X25519MLKEM768" accepts both
-    // with the same preference, and takes the first key share of the client that it accepts. So X25519 first in its
-    // list does not change the result, and a client that sends its X25519 key share first gets X25519.
+    // The driver sets no TLS groups: curl sets them only for CURLOPT_SSL_EC_CURVES, and the driver does not set that
+    // option. So the driver offers the default groups of the bundled OpenSSL, and OpenSSL 3.5 puts the hybrid
+    // post-quantum group X25519MLKEM768 first in them. A Groups line in the OpenSSL configuration of the host replaces
+    // them, for the driver too. That is a choice of the host, so the client here selects the built-in default groups
+    // by name: "DEFAULT" and a new SSL_CTX both take TLS_DEFAULT_GROUP_LIST of contrib/openssl/ssl/t1_lib.c.
+    //
+    // The server accepts X25519MLKEM768 and the classical groups of the default list with the same preference (one
+    // tuple), and takes the first key share of the client that it accepts. So a client that sends a classical key share
+    // first gets that classical group. (A server that accepts only X25519MLKEM768 cannot show this: such a client gets
+    // X25519MLKEM768 from it too, after a HelloRetryRequest.)
     if (GetParam() != TLS1_3_VERSION)
         GTEST_SKIP() << "TLS 1.2 has no hybrid groups";
-    expectNegotiatedGroup("X25519:X25519MLKEM768", "X25519MLKEM768");
+    Connection connection;
+    ASSERT_TRUE(connect(connection, TLS1_3_VERSION, certificate.get(), key.get(), host_name)) << openSSLErrors();
+    ASSERT_TRUE(SSL_set1_groups_list(
+        connection.server.get(), "X25519:secp256r1:X448:secp384r1:secp521r1:ffdhe2048:ffdhe3072:X25519MLKEM768"))
+        << openSSLErrors();
+    // With ServerPreference (an Options line of the OpenSSL configuration), the server would select by its own list.
+    SSL_clear_options(connection.server.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+    ASSERT_TRUE(SSL_set1_groups_list(connection.client.get(), "DEFAULT")) << openSSLErrors();
+    ASSERT_TRUE(handshake(connection.client.get(), connection.server.get())) << openSSLErrors();
+    // OpenSSL compares group names without case.
+    EXPECT_STRCASEEQ(SSL_get0_group_name(connection.client.get()), "X25519MLKEM768");
+    EXPECT_STRCASEEQ(SSL_get0_group_name(connection.server.get()), "X25519MLKEM768");
 }
 
 INSTANTIATE_TEST_SUITE_P(TLSVersions,

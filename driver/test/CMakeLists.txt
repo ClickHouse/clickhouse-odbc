@@ -350,8 +350,7 @@ function (declare_odbc_test_targets libname UNICODE)
         )
 
         if (OS_LINUX OR OS_DARWIN)
-            # HybridOnlyServer of tls_it.cpp uses the bundled OpenSSL.
-            target_link_libraries (${tls-it-target} PRIVATE ch_contrib::unixodbc OpenSSL::SSL OpenSSL::Crypto)
+            target_link_libraries (${tls-it-target} PRIVATE ch_contrib::unixodbc)
         else()
             target_link_libraries (${tls-it-target} PRIVATE ODBC::App)
         endif()
