@@ -137,3 +137,56 @@ TEST_F(ConnectionConfigurationTest, TokenWithAControlCharacterIsRejected) {
         }
     }
 }
+
+// With OAuth, a ClickHouse Cloud host uses https by default, so that the JWT does not go over http.
+TEST_F(ConnectionConfigurationTest, OAuthUsesHttpsForClickHouseCloudByDefault) {
+    connection.connect("Driver=x;Server=abc.us-east-1.aws.clickhouse.cloud;OAuthAccessToken=a");
+    EXPECT_EQ(connection.proto, "https");
+    EXPECT_EQ(connection.port, 8443);
+    EXPECT_EQ(connection.getUri().getScheme(), "https");
+
+    reconnect("Driver=x;Server=ABC.us-east-1.aws.clickhouse.cloud;OAuthAccessToken=a");
+    EXPECT_EQ(connection.proto, "https");
+
+    // Without OAuth, nothing changes.
+    reconnect("Driver=x;Server=abc.us-east-1.aws.clickhouse.cloud");
+    EXPECT_EQ(connection.proto, "http");
+    EXPECT_EQ(connection.port, 8123);
+    reconnect("Driver=x;Server=abc.us-east-1.aws.clickhouse.cloud;AccessToken=jwt");
+    EXPECT_EQ(connection.proto, "http");
+}
+
+// With OAuth, the JWT goes over https only, or over http to a loopback address. AccessToken keeps its behaviour.
+TEST_F(ConnectionConfigurationTest, OAuthRefusesHttpToOtherHosts) {
+    for (const std::string connection_string : {
+        "Driver=x;Url=http://abc.us-east-1.aws.clickhouse.cloud:8123;OAuthAccessToken=a",
+        "Driver=x;Server=abc.us-east-1.aws.clickhouse.cloud;Proto=http;OAuthAccessToken=a",
+        "Driver=x;Server=abc.us-east-1.aws.clickhouse.cloud;Port=8123;OAuthAccessToken=a",
+        "Driver=x;Server=clickhouse.example.com;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
+        "Driver=x;Url=http://127.0.0.1.example.com:8123;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
+        "Driver=x;Url=ftp://localhost:8123;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
+    }) {
+        try {
+            connection.connect(connection_string);
+            ADD_FAILURE() << connection_string << ": connect() did not throw";
+        }
+        catch (const std::runtime_error & ex) {
+            EXPECT_STREQ(ex.what(), "OAuth needs https: set Proto=https, or use an https URL. Plain http is allowed only to a loopback address") << connection_string;
+        }
+        EXPECT_EQ(connection.session, nullptr) << connection_string;
+        EXPECT_EQ(connection.oauth, nullptr) << connection_string;
+    }
+
+    for (const std::string connection_string : {
+        "Driver=x;Url=https://clickhouse.example.com:8443;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
+        "Driver=x;Server=clickhouse.example.com;SSLMode=require;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
+        "Driver=x;Url=http://localhost:8123;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
+        "Driver=x;Url=http://127.0.0.1:8123;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
+        "Driver=x;Url=http://[::1]:8123;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
+        "Driver=x;Server=LOCALHOST;OAuthAccessToken=a;OAuthTokenExchangeUrl=https://api.example.com/x",
+        "Driver=x;Url=http://clickhouse.example.com:8123;AccessToken=jwt",
+    }) {
+        EXPECT_NO_THROW(reconnect(connection_string)) << connection_string;
+        EXPECT_NE(connection.session, nullptr) << connection_string;
+    }
+}

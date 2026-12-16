@@ -370,16 +370,21 @@ const CloudEndpoints * cloudEndpointsForHost(const std::string & host) {
     return nullptr;
 }
 
+bool isLoopbackHost(const std::string & host) {
+    const auto lower_host = toLower(host);
+    return (lower_host == "localhost" || lower_host == "::1" || lower_host == "[::1]" || isIPv4Loopback(lower_host));
+}
+
 bool isAllowedEndpointUrl(const std::string & url) {
     try {
         const Poco::URI uri(url);
         const auto scheme = toLower(uri.getScheme());
-        const auto host = toLower(uri.getHost());
+        const auto & host = uri.getHost();
         if (host.empty())
             return false;
         if (scheme == "https")
             return true;
-        return (scheme == "http" && (host == "localhost" || host == "::1" || isIPv4Loopback(host)));
+        return (scheme == "http" && isLoopbackHost(host));
     }
     catch (const std::exception &) {
         return false;

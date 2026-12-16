@@ -116,6 +116,13 @@ TEST(OAuthEndpoints, AllowsHttpsAndLoopbackHttpOnly) {
     EXPECT_FALSE(OAuth::isAllowedEndpointUrl(""));
 }
 
+TEST(OAuthEndpoints, KnowsLoopbackHosts) {
+    for (const std::string host : {"localhost", "LocalHost", "::1", "[::1]", "127.0.0.1", "127.255.255.254"})
+        EXPECT_TRUE(OAuth::isLoopbackHost(host)) << host;
+    for (const std::string host : {"", "localhost.example.com", "::2", "0.0.0.0", "128.0.0.1", "127.0.0", "127.0.0.1.example.com", "example.com"})
+        EXPECT_FALSE(OAuth::isLoopbackHost(host)) << host;
+}
+
 TEST(OAuthEndpoints, LoggableUrlHasNoCredentials) {
     EXPECT_EQ(OAuth::loggableEndpointUrl("https://user:pa55word@idp.example.com:8443/oauth/token?key=s3cret#x"), "https://idp.example.com:8443");
     EXPECT_EQ(OAuth::loggableEndpointUrl("https://idp.example.com/oauth/token?key=s3cret"), "https://idp.example.com");

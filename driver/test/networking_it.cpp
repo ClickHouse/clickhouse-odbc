@@ -1266,6 +1266,70 @@ TEST_F(NetworkingOAuthTest, ReadIsNotSentAgainIfARedirectUrlHasAQueryParameter)
 }
 
 /**
+ * With OAuth, the driver sends the JWT to the server of the connection only: it does not follow a
+ * redirect to another host or port. Here, the other port is the one of the token exchange
+ * endpoint, which would see the request with the JWT.
+ */
+TEST_F(NetworkingOAuthTest, RedirectToAnotherHostOrPortIsNotFollowed)
+{
+    for (const std::string target : {
+        "http://127.0.0.1:" + std::to_string(token_exchange.port()) + "/x",
+        "http://localhost:" + std::to_string(server.port()) + "/x",
+    }) {
+        SCOPED_TRACE(target);
+        token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
+        const std::string redirect = "HTTP/1.1 307 Temporary Redirect\r\nLocation: " + target + "\r\nContent-Length: 0\r\n\r\n";
+        server.pushResponse({redirect.begin(), redirect.end()});
+        connectWithOAuth("OAuthAccessToken=access-1;");
+        const auto exchanges_before = token_exchange.requests().size();
+        const auto requests_before = server.requests().size();
+
+        EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+            "1:[HY000][1]With OAuth, a redirect to another host or port is not allowed: " + target);
+        EXPECT_EQ(server.requests().size(), requests_before + 1);
+        const auto exchanges = token_exchange.requests();
+        ASSERT_EQ(exchanges.size(), exchanges_before + 1);
+        EXPECT_TRUE(exchanges.back().headers.starts_with("POST /.api/auth/tokenExchange ")) << exchanges.back().headers;
+    }
+
+    // A redirect to the same host and port is followed.
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
+    const std::string redirect = "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:" + std::to_string(server.port()) + "/elsewhere\r\nContent-Length: 0\r\n\r\n";
+    server.pushResponse({redirect.begin(), redirect.end()});
+    connectWithOAuth("OAuthAccessToken=access-1;");
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    EXPECT_TRUE(server.requests().back().headers.starts_with("POST /elsewhere HTTP/1.1\r\n")) << server.requests().back().headers;
+}
+
+/**
+ * With OAuth, the driver does not send the JWT over http to a host that is not a loopback address.
+ */
+TEST_F(NetworkingOAuthTest, HttpToAnotherHostIsRefused)
+{
+    ODBC_CALL_ON_STMT_THROW(stmt, SQLFreeHandle(SQL_HANDLE_STMT, stmt));
+    stmt = nullptr;
+    ODBC_CALL_ON_DBC_THROW(dbc, SQLDisconnect(dbc));
+
+    auto connection_string = fromUTF8<PTChar>(
+#if defined(UNICODE)
+        "Driver={ClickHouse ODBC Driver (Unicode)};"
+#else
+        "Driver={ClickHouse ODBC Driver (ANSI)};"
+#endif
+        "URL=http://clickhouse.example.com:" + std::to_string(server.port()) + "/;OAuthAccessToken=access-1;"
+        "OAuthTokenExchangeUrl=http://127.0.0.1:" + std::to_string(token_exchange.port()) + "/.api/auth/tokenExchange;DriverLog=no;");
+    const auto diag = diagnosticsOf([&] {
+        ODBC_CALL_ON_DBC_THROW(dbc, SQLDriverConnect(dbc, nullptr, ptcharCast(connection_string.data()), SQL_NTS,
+            nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT));
+    });
+    EXPECT_NE(diag.find("OAuth needs https: set Proto=https, or use an https URL. Plain http is allowed only to a loopback address"), std::string::npos) << diag;
+    EXPECT_TRUE(token_exchange.requests().empty());
+    EXPECT_TRUE(server.requests().empty());
+
+    connect();
+}
+
+/**
  * The catalog functions send a SELECT, so the driver sends them again after a rejected JWT.
  */
 TEST_F(NetworkingOAuthTest, CatalogFunctionIsSentAgainAfterARejectedJwt)

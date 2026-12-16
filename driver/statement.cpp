@@ -256,6 +256,10 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
             if (Poco::UTF8::icompare(location.getScheme(), scheme) != 0)
                 throw std::runtime_error("Redirect to a different scheme is not allowed: " + loggable_location);
 
+            // With OAuth, the JWT goes to the server of the connection only.
+            if (connection.oauth && (Poco::UTF8::icompare(location.getHost(), uri.getHost()) != 0 || location.getPort() != uri.getPort()))
+                throw std::runtime_error("With OAuth, a redirect to another host or port is not allowed: " + loggable_location);
+
             if (hasQueryParameter(location))
                 url_has_query_parameter = true;
 

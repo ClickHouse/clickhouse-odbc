@@ -581,6 +581,13 @@ void Connection::setConfiguration(const key_value_map_t & cs_fields, const key_v
         }
     }
 
+    const bool oauth_configured = !oauth_access_token.empty();
+
+    // A ClickHouse Cloud service takes https only. With OAuth, the JWT must not go over http, so
+    // https is the default for the hosts of ClickHouse Cloud.
+    if (proto.empty() && port == 0 && oauth_configured && OAuth::cloudEndpointsForHost(server))
+        proto = "https";
+
     if (proto.empty()) {
         if (!sslmode.empty() || port == 443 || port == 8443)
             proto = "https";
@@ -621,7 +628,15 @@ void Connection::setConfiguration(const key_value_map_t & cs_fields, const key_v
     if (!access_token.empty() && !password.empty())
         LOG("Both AccessToken and Password are configured, AccessToken will be used and Password ignored");
 
-    const bool oauth_configured = !oauth_access_token.empty();
+    // With OAuth, the JWT goes over https only, or over http to a loopback address (e.g. a local
+    // proxy, or a test server).
+    if (
+        oauth_configured &&
+        Poco::UTF8::icompare(proto, "https") != 0 &&
+        !(Poco::UTF8::icompare(proto, "http") == 0 && OAuth::isLoopbackHost(server))
+    )
+        throw std::runtime_error("OAuth needs https: set Proto=https, or use an https URL. Plain http is allowed only to a loopback address");
+
     if (oauth_configured && !access_token.empty())
         throw std::runtime_error("AccessToken cannot be used together with OAuthAccessToken");
 

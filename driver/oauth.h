@@ -34,6 +34,10 @@ struct CloudEndpoints {
 // The endpoints for the host name of a ClickHouse Cloud service, or nullptr for any other host.
 const CloudEndpoints * cloudEndpointsForHost(const std::string & host);
 
+// True for "localhost", "::1" (also as "[::1]") and an IPv4 address in 127.0.0.0/8 in dotted-decimal
+// notation. Not case-sensitive.
+bool isLoopbackHost(const std::string & host);
+
 // True if tokens may be sent to `url`: it must use https, or http to a loopback address.
 bool isAllowedEndpointUrl(const std::string & url);
 
