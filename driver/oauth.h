@@ -51,6 +51,14 @@ struct JsonValue {
 // checked, but their contents are not returned. Throws std::runtime_error if the text is not valid JSON.
 std::map<std::string, JsonValue> parseJsonObject(std::string_view json);
 
+// True if `text` has a control character: a byte 0x00-0x1F or 0x7F, e.g. CR, LF, NUL or DEL. In a
+// token, these could end the Authorization header and add another header to the request.
+bool hasControlCharacter(std::string_view text);
+
+// "Authorization: Bearer <token>". Throws std::runtime_error, without the token in the message, if
+// the token has a control character.
+std::string bearerAuthorizationHeader(const std::string & token);
+
 struct Settings {
     std::string host;               // the ClickHouse server, sent to the token exchange endpoint
     std::string access_token;       // OAuthAccessToken

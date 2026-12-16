@@ -119,3 +119,21 @@ TEST_F(ConnectionConfigurationTest, BadOAuthEndpointUrlIsNotShownInFull) {
         EXPECT_STREQ(ex.what(), "Connection string: bad value 'http://api.example.com:8080' for attribute 'OAuthTokenExchangeUrl'");
     }
 }
+
+// A token goes into the Authorization header: a control character, e.g. CR LF, could add a header to
+// the request. The error message does not show the token.
+TEST_F(ConnectionConfigurationTest, TokenWithAControlCharacterIsRejected) {
+    for (const std::string attribute : {"AccessToken", "OAuthAccessToken"}) {
+        for (const std::string token : {"abc\r\nX-Injected: yes", "abc\ndef", "abc\x01" "def", "abc\x7F" "def", "abc\tdef"}) {
+            try {
+                connection.connect("Driver=x;Url=https://abc.us-east-1.aws.clickhouse.cloud;" + attribute + "=" + token);
+                ADD_FAILURE() << attribute << ": connect() did not throw";
+            }
+            catch (const std::runtime_error & ex) {
+                EXPECT_EQ(std::string(ex.what()), "Connection string: bad value '******' for attribute '" + attribute + "'");
+            }
+            EXPECT_EQ(connection.session, nullptr);
+            EXPECT_EQ(connection.oauth, nullptr);
+        }
+    }
+}

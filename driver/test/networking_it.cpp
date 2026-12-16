@@ -1255,3 +1255,20 @@ TEST_F(NetworkingOAuthTest, IncompleteTokenExchangeResponseIsNotUsed)
     EXPECT_EQ(token_exchange.requests().size(), 1);
     EXPECT_TRUE(server.requests().empty());
 }
+
+/**
+ * A token goes into the Authorization header. A control character, e.g. CR LF, in a token that an
+ * endpoint issued could add a header to the request. The driver does not use such a token, and
+ * the diagnostics do not show it.
+ */
+TEST_F(NetworkingOAuthTest, TokenWithAControlCharacterIsNotUsed)
+{
+    // JSON escape sequences: the JSON reader decodes them to CR and LF.
+    token_exchange.pushResponse(makeTokenExchangeResponse(R"(jwt-1\r\nX-Injected: yes)"));
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+        "1:[HY000][1]The token exchange endpoint issued a token with a control character");
+    EXPECT_EQ(token_exchange.requests().size(), 1);
+    EXPECT_TRUE(server.requests().empty());
+}

@@ -464,14 +464,16 @@ void Connection::setConfiguration(const key_value_map_t & cs_fields, const key_v
         }
         else if (Poco::UTF8::icompare(key, INI_ACCESS_TOKEN) == 0) {
             recognized_key = true;
-            valid_value = true;
+            // The token goes into the Authorization header: a control character, e.g. CR LF, could add a header.
+            valid_value = !OAuth::hasControlCharacter(value);
             if (valid_value) {
                 access_token = value;
             }
         }
         else if (Poco::UTF8::icompare(key, INI_OAUTH_ACCESS_TOKEN) == 0) {
             recognized_key = true;
-            valid_value = true;
+            // The token goes into the Authorization header: a control character, e.g. CR LF, could add a header.
+            valid_value = !OAuth::hasControlCharacter(value);
             if (valid_value) {
                 oauth_access_token = value;
             }
@@ -654,9 +656,9 @@ std::string Connection::buildCredentialsString() const {
 
 std::string Connection::buildAuthorizationHeader() {
     if (oauth)
-        return "Authorization: Bearer " + oauth->getJWT();
+        return OAuth::bearerAuthorizationHeader(oauth->getJWT());
     if (!access_token.empty())
-        return "Authorization: Bearer " + access_token;
+        return OAuth::bearerAuthorizationHeader(access_token);
     return "Authorization: Basic " + buildCredentialsString();
 }
 

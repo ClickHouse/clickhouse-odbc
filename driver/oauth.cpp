@@ -351,6 +351,14 @@ std::string stringMember(const std::map<std::string, JsonValue> & members, const
     return it->second.text;
 }
 
+// A token that an endpoint issued, for the Authorization header of later requests.
+std::string tokenMember(const std::map<std::string, JsonValue> & members, const std::string & name, const std::string & endpoint) {
+    auto token = stringMember(members, name, endpoint);
+    if (hasControlCharacter(token))
+        throw std::runtime_error("The " + endpoint + " issued a token with a control character");
+    return token;
+}
+
 } // anonymous namespace
 
 const CloudEndpoints * cloudEndpointsForHost(const std::string & host) {
@@ -396,6 +404,21 @@ std::string loggableEndpointUrl(const std::string & url) {
 
 std::map<std::string, JsonValue> parseJsonObject(std::string_view json) {
     return JsonReader(json).readObjectMembers();
+}
+
+bool hasControlCharacter(std::string_view text) {
+    for (const char ch : text) {
+        const auto byte = static_cast<unsigned char>(ch);
+        if (byte < 0x20 || byte == 0x7F)
+            return true;
+    }
+    return false;
+}
+
+std::string bearerAuthorizationHeader(const std::string & token) {
+    if (hasControlCharacter(token))
+        throw std::runtime_error("The token for the Authorization header has a control character");
+    return "Authorization: Bearer " + token;
 }
 
 TokenProvider::TokenProvider(Settings settings_)
@@ -459,7 +482,7 @@ bool TokenProvider::exchangeAccessToken(std::string & rejection) {
         "token exchange endpoint",
         settings.token_exchange_url,
         {
-            "Authorization: Bearer " + access_token,
+            bearerAuthorizationHeader(access_token),
             "Content-Type: application/json; charset=utf-8",
             "Accept: application/json",
         },
@@ -483,7 +506,7 @@ bool TokenProvider::exchangeAccessToken(std::string & rejection) {
         throw std::runtime_error(std::string("The response of the token exchange endpoint is not valid: ") + ex.what());
     }
 
-    jwt = stringMember(members, "token", "token exchange endpoint");
+    jwt = tokenMember(members, "token", "token exchange endpoint");
     LOG("OAuth: received a ClickHouse JWT");
     return true;
 }

@@ -155,3 +155,30 @@ TEST(OAuthTokenProvider, NeedsATokenAndTheEndpoints) {
         EXPECT_THROW(OAuth::TokenProvider{s}, std::runtime_error);
     }
 }
+
+TEST(OAuthTokens, FindsControlCharacters) {
+    for (int byte = 0x00; byte < 0x20; ++byte)
+        EXPECT_TRUE(OAuth::hasControlCharacter("abc" + std::string(1, static_cast<char>(byte)) + "def")) << byte;
+    EXPECT_TRUE(OAuth::hasControlCharacter("abc\x7F"));
+    EXPECT_TRUE(OAuth::hasControlCharacter("jwt-1\r\nX-Injected: yes"));
+
+    std::string printable;
+    for (char ch = 0x20; ch < 0x7F; ++ch)
+        printable += ch;
+    EXPECT_FALSE(OAuth::hasControlCharacter(printable));
+    EXPECT_FALSE(OAuth::hasControlCharacter(""));
+    EXPECT_FALSE(OAuth::hasControlCharacter("\xC3\xA9\x80\xFF"));
+}
+
+TEST(OAuthTokens, BearerHeaderHasNoControlCharacter) {
+    EXPECT_EQ(OAuth::bearerAuthorizationHeader("abc.def-_~+/="), "Authorization: Bearer abc.def-_~+/=");
+    for (const std::string token : {std::string("jwt-1\r\nX-Injected: yes"), std::string("jwt-1\n"), std::string("jwt\0-1", 6), std::string("jwt-1\x7F")}) {
+        try {
+            OAuth::bearerAuthorizationHeader(token);
+            ADD_FAILURE() << "no exception";
+        }
+        catch (const std::runtime_error & ex) {
+            EXPECT_STREQ(ex.what(), "The token for the Authorization header has a control character");
+        }
+    }
+}
