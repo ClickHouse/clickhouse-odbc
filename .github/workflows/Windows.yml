@@ -294,13 +294,31 @@ jobs:
         Write-Host "List of enabled DSNs:"
         Get-OdbcDsn -DsnType "System"
 
-    - name: Enable WSL and Install Dependencies
+    - name: Enable WSL
       uses: Vampire/setup-wsl@v5
       with:
           distribution: ${{ matrix.wsl_distribution }}
-          additional-packages:
-            podman
-            podman-compose
+
+    - name: Install Dependencies in WSL
+      shell: wsl-bash {0}
+      run: |
+        # The additional-packages input of setup-wsl runs apt-get only once, so a short outage of the
+        # Ubuntu package servers (a mirror sync, an HTTP error, a DNS failure) failed the job. Here
+        # both commands run again after a pause. The install is in the loop too: `apt-get update`
+        # exits with 0 when it only warns that it could not download the package lists.
+        export DEBIAN_FRONTEND=noninteractive
+        attempts=5
+        for attempt in $(seq "$attempts"); do
+          if apt-get update && apt-get install --yes --no-install-recommends podman podman-compose; then
+            exit 0
+          fi
+          if (( attempt < attempts )); then
+            echo "::warning::apt-get failed (attempt $attempt of $attempts), trying again in 60 seconds"
+            sleep 60
+          fi
+        done
+        echo "::error::apt-get failed $attempts times"
+        exit 1
 
     - name: Generate the TLS test certificates
       if: ${{ matrix.architecture == 'x64' }}
