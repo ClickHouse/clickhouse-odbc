@@ -287,16 +287,20 @@ The notes have this format, in this order:
 2. One short paragraph about the main themes of the release.
 3. A `> [!IMPORTANT]` block, only if users must act or will see different
    behaviour. Keep it short.
-4. For a next BETA or a final release after BETAs: a section
-   `### Changes since <last_beta>:` with the changes from Step 2. The same
-   changes are also in the sections of item 5. For a final release, this
-   section goes only into the GitHub Release, not into `CHANGELOG.md`.
+4. For a next BETA only: a section `### Changes since <last_beta>:` with the
+   changes from Step 2. The testers of the BETA read it first. The same
+   changes are also in the sections of item 5.
 5. The sections `### New features:`, `### Fixed bugs:` and `### Other changes:`.
    Leave out an empty section. They cover all changes since `<prev>`.
 6. One bullet per change, written for users. End each bullet with the full
    GitHub URL. Link the issue if the PR fixes one, otherwise link the PR. Add
    `(thanks @handle)` after the URL for an external contributor.
-7. The last line:
+7. For a final release after BETAs: the section
+   `### Changes since <last_beta>:` with the changes from Step 2, after the
+   sections of item 5. Most users of a final release did not use the BETA, so
+   the section comes last (v1.7.0 did this). It goes only into the GitHub
+   Release, not into `CHANGELOG.md`.
+8. The last line:
    `**Full Changelog**: https://github.com/ClickHouse/clickhouse-odbc/compare/<prev>...<tag>`
 
 The file has no `##` heading: Step 5 adds the heading in `CHANGELOG.md`.
@@ -452,8 +456,9 @@ tested as a BETA (see [The three kinds of release](#the-three-kinds-of-release))
 **A final release:** make the release body from the `CHANGELOG.md` entry of the
 target, not from the notes file. Then the release has the text that the
 reviewer approved. The script puts the section `### Changes since <last_beta>:`
-of the notes file back, before the first `###` section. Show the difference to
-the notes file to the human, if there is one:
+of the notes file back, after the last `###` section and before the
+`**Full Changelog**` line. Show the difference to the notes file to the human,
+if there is one:
 
 ```bash
 git show "$sha:CHANGELOG.md" \
@@ -599,11 +604,14 @@ gh pr checks <n> --repo Homebrew/homebrew-core
   removes a dependency, or moves or deletes a patched file, breaks the
   automatic bump. Report the cause to the human. The formula then needs a
   manual update in `Homebrew/homebrew-core`.
-- Known state on 2026-12-11: the formula is still at 1.5.5.20260810. The bump to
-  1.6.0.20261116 (Homebrew/homebrew-core#325857) failed and went stale. The
-  formula patches `cmake/linux/default_libs.cmake`, which #591 deleted. It also
-  depends on `icu4c@79` and `poco`, which #771 and #598 removed. Check whether
-  the formula has changed since.
+- Known state on 2026-12-15: the formula is at 1.6.0.20261116 (updated on
+  2026-12-12, after the automatic bump Homebrew/homebrew-core#325857 failed).
+  It replaces `add_subdirectory (contrib EXCLUDE_FROM_ALL)` in `CMakeLists.txt`
+  with its own targets for the system libraries, so `contrib/CMakeLists.txt`
+  does not run. A new `add_contrib` there is then missing in the Homebrew build:
+  1.7.0 added `clickhouse-lexer` (#780), which `driver/CMakeLists.txt` links as
+  `ch_contrib::clickhouse_lexer`. The formula also still depends on `icu4c@79`,
+  which #771 removed. Check whether the formula has changed since.
 
 ### Final report
 
@@ -672,7 +680,7 @@ A BETA is a candidate for its final release: `v1.7.0-beta.1`, then perhaps
 1. Preflight: state file, kind and branch, `prev` (final), `last_beta`, CI of the HEAD commit, no draft, docs-sync secrets.
 2. `base` = `origin/$branch`. Collect the PRs in `prev..base` (and `last_beta..base`): commits with no PR, issues, external authors, users see it or not.
 3. Propose the version and the tag (`v<ver>` or `v<ver>-beta.<N>`) with a reason → **wait for OK**. Check the formats and that the tag does not exist.
-4. Notes in the v1.6.0 format, in a file (BETA block; "Changes since" after a BETA). No `##` heading. No draft yet.
+4. Notes in the v1.6.0 format, in a file (BETA block; "Changes since": first in a next BETA, last in a final release after BETAs). No `##` heading. No draft yet.
 5. Show the notes → **human reviews**. Then the PR, from a clean worktree: first BETA → `bump-v<ver>`, `VERSION` line only, `Bump version to v<ver>`; next BETA → no PR; final → `release-v<ver>`, the `CHANGELOG.md` entry without "Changes since" (`scripts/changelog.py add`), and the `VERSION` line if needed, `Release v<ver>`.
 6. Report the version, tag, PR, notes, left-out PRs and questions → **another maintainer approves; human merges**. No push after the approval.
 7. Target: the merge commit of the PR, or `base` (next BETA). Check `VERSION`, the PRs since `base`, the tag, the push CI, and (final after BETAs) that only `CHANGELOG.md` differs from the last BETA. Final: the release body from the `CHANGELOG.md` entry, plus "Changes since" (`scripts/changelog.py body`) → `gh release create <tag> --draft --target <sha>` (`--prerelease` for a BETA).

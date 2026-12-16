@@ -8,6 +8,8 @@ CHANGELOG.md has no BETAs, so its entry has the full list only.
   body <tag> <notes>         print the release body: the entry of <tag> from
                              CHANGELOG.md (read from stdin), with the
                              "Changes since" section of <notes> put back
+                             after the last ### section, before the
+                             "**Full Changelog**" line
 
 Run it with `python3 -I`.
 """
@@ -15,6 +17,7 @@ Run it with `python3 -I`.
 import sys
 
 SINCE = "### Changes since "
+FULL = "**Full Changelog**"
 URL = "https://github.com/ClickHouse/clickhouse-odbc/releases/tag/"
 
 
@@ -24,9 +27,12 @@ def split_since(text):
     start = next((i for i, l in enumerate(lines) if l.startswith(SINCE)), None)
     if start is None:
         return "".join(lines), ""
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("### ")), None)
-    if end is None:
-        sys.exit("STOP: no section after the 'Changes since' section")
+    # The section ends at the next ### section, at the "**Full Changelog**" line
+    # (a final release has the section last), or at the end of the notes.
+    end = next(
+        (i for i in range(start + 1, len(lines)) if lines[i].startswith(("### ", FULL))),
+        len(lines),
+    )
     return "".join(lines[:start] + lines[end:]), "".join(lines[start:end])
 
 
@@ -56,9 +62,9 @@ def body(tag, notes):
         sys.exit(f"STOP: no entry for {tag} in CHANGELOG.md")
     _, since = split_since(open(notes).read())
     if since:
-        i = entry.find("\n### ")
+        i = entry.find("\n" + FULL)
         if i < 0:
-            sys.exit("STOP: the entry has no ### section")
+            sys.exit("STOP: the entry has no '**Full Changelog**' line")
         entry = entry[: i + 1] + since.rstrip() + "\n\n" + entry[i + 1 :]
     sys.stdout.write(entry + "\n")
 
