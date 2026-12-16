@@ -15,9 +15,6 @@ namespace OAuth {
 
 namespace {
 
-// A new token is requested when the current one expires in less than this, as clickhouse-client does.
-constexpr std::int64_t expiration_buffer_seconds = 30;
-
 // The limit for the response of an OAuth endpoint.
 constexpr std::size_t max_response_size = 1 << 20;
 
@@ -42,11 +39,6 @@ const std::array<std::pair<std::string_view, CloudEndpoints>, 3> cloud_endpoints
         },
     },
 }};
-
-// Seconds since the epoch.
-std::int64_t now() {
-    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-}
 
 std::string toLower(std::string value) {
     for (auto & ch : value) {
@@ -318,56 +310,6 @@ private:
     std::size_t pos = 0;
 };
 
-// The integer part of a JSON number, if it has no exponent and fits.
-std::optional<std::int64_t> toInteger(const std::string & number) {
-    if (number.find_first_of("eE") != std::string::npos)
-        return std::nullopt;
-    std::size_t i = 0;
-    const bool negative = (i < number.size() && number[i] == '-');
-    if (negative)
-        ++i;
-    std::int64_t value = 0;
-    std::size_t digit_count = 0;
-    for (; i < number.size() && number[i] >= '0' && number[i] <= '9'; ++i) {
-        if (++digit_count > 18)
-            return std::nullopt;
-        value = value * 10 + (number[i] - '0');
-    }
-    if (digit_count == 0 || (i < number.size() && number[i] != '.'))
-        return std::nullopt;
-    return (negative ? -value : value);
-}
-
-std::optional<std::string> decodeBase64Url(std::string_view input) {
-    std::string out;
-    std::uint32_t buffer = 0;
-    int bits = 0;
-    for (const char ch : input) {
-        std::uint32_t value = 0;
-        if (ch >= 'A' && ch <= 'Z')
-            value = static_cast<std::uint32_t>(ch - 'A');
-        else if (ch >= 'a' && ch <= 'z')
-            value = static_cast<std::uint32_t>(ch - 'a' + 26);
-        else if (ch >= '0' && ch <= '9')
-            value = static_cast<std::uint32_t>(ch - '0' + 52);
-        else if (ch == '-')
-            value = 62;
-        else if (ch == '_')
-            value = 63;
-        else
-            return std::nullopt; // JWTs use base64url without padding (RFC 7515, section 2)
-        buffer = (buffer << 6) | value;
-        bits += 6;
-        if (bits >= 8) {
-            bits -= 8;
-            out += static_cast<char>((buffer >> bits) & 0xFF);
-        }
-    }
-    if (bits >= 6)
-        return std::nullopt; // a length of 4n+1 characters is not possible
-    return out;
-}
-
 // For error messages: the status and the OAuth error of the response (RFC 6749, section 5.2), or
 // the beginning of its body if it has none.
 std::string describeErrorResponse(long status, const std::string & body) {
@@ -430,30 +372,6 @@ std::map<std::string, JsonValue> parseJsonObject(std::string_view json) {
     return JsonReader(json).readObjectMembers();
 }
 
-std::optional<std::int64_t> jwtExpiry(const std::string & token) {
-    const auto first_dot = token.find('.');
-    if (first_dot == std::string::npos)
-        return std::nullopt;
-    const auto second_dot = token.find('.', first_dot + 1);
-    if (second_dot == std::string::npos || token.find('.', second_dot + 1) != std::string::npos)
-        return std::nullopt;
-
-    const auto payload = decodeBase64Url(std::string_view(token).substr(first_dot + 1, second_dot - first_dot - 1));
-    if (!payload)
-        return std::nullopt;
-
-    try {
-        const auto claims = parseJsonObject(*payload);
-        const auto exp = claims.find("exp");
-        if (exp == claims.end() || exp->second.type != JsonValue::Type::Number)
-            return std::nullopt;
-        return toInteger(exp->second.text);
-    }
-    catch (const std::exception &) {
-        return std::nullopt;
-    }
-}
-
 TokenProvider::TokenProvider(Settings settings_)
     : settings(std::move(settings_))
     , access_token(settings.access_token)
@@ -461,8 +379,8 @@ TokenProvider::TokenProvider(Settings settings_)
     if (access_token.empty())
         throw std::runtime_error("OAuth: OAuthAccessToken is required");
 
-    if (!access_token.empty())
-        access_token_expires_at = jwtExpiry(access_token);
+    // The expiry of OAuthAccessToken is not known: the driver uses it until the token exchange
+    // endpoint rejects it.
 
     const auto * cloud = cloudEndpointsForHost(settings.host);
 
@@ -485,10 +403,6 @@ TokenProvider::Response TokenProvider::post(const std::string & url, std::vector
 
     HttpResponse response(session, std::move(request));
     return {response.getStatus(), response.readAll(max_response_size)};
-}
-
-bool TokenProvider::accessTokenExpired() const {
-    return (access_token_expires_at && now() >= *access_token_expires_at - expiration_buffer_seconds);
 }
 
 bool TokenProvider::exchangeAccessToken(std::string & rejection) {
@@ -522,13 +436,12 @@ bool TokenProvider::exchangeAccessToken(std::string & rejection) {
     }
 
     jwt = stringMember(members, "token", "token exchange endpoint");
-    jwt_expires_at = jwtExpiry(jwt);
-    LOG("OAuth: received a ClickHouse JWT" << (jwt_expires_at ? ", it expires at " + std::to_string(*jwt_expires_at) : ""));
+    LOG("OAuth: received a ClickHouse JWT");
     return true;
 }
 
 std::string TokenProvider::getJWT() {
-    if (!jwt.empty() && (!jwt_expires_at || now() < *jwt_expires_at - expiration_buffer_seconds))
+    if (!jwt.empty())
         return jwt;
 
     invalidateJWT();
@@ -537,15 +450,11 @@ std::string TokenProvider::getJWT() {
     if (exchangeAccessToken(rejection))
         return jwt;
 
-    std::string message = "The token exchange endpoint rejected the OAuth access token: " + rejection;
-    if (accessTokenExpired())
-        message += " (the access token has expired)";
-    throw SqlException(message, "28000");
+    throw SqlException("The token exchange endpoint rejected the OAuth access token: " + rejection, "28000");
 }
 
 void TokenProvider::invalidateJWT() {
     jwt.clear();
-    jwt_expires_at.reset();
 }
 
 } // namespace OAuth

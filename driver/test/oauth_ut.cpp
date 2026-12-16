@@ -5,32 +5,6 @@
 #include <stdexcept>
 #include <string>
 
-namespace {
-
-std::string base64Url(const std::string & data) {
-    static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    std::string out;
-    std::uint32_t buffer = 0;
-    int bits = 0;
-    for (const unsigned char ch : data) {
-        buffer = (buffer << 8) | ch;
-        bits += 8;
-        while (bits >= 6) {
-            bits -= 6;
-            out += alphabet[(buffer >> bits) & 0x3F];
-        }
-    }
-    if (bits > 0)
-        out += alphabet[(buffer << (6 - bits)) & 0x3F];
-    return out;
-}
-
-std::string makeJwt(const std::string & payload) {
-    return base64Url(R"({"alg":"RS256","typ":"JWT"})") + "." + base64Url(payload) + ".c2lnbmF0dXJl";
-}
-
-} // anonymous namespace
-
 TEST(OAuthJson, ReadsTheMembersOfAnObject) {
     const auto members = OAuth::parseJsonObject(R"( {"access_token": "abc", "expires_in": 86400, "ok": true, "none": null} )");
     ASSERT_EQ(members.size(), 4);
@@ -88,29 +62,6 @@ TEST(OAuthJson, RejectsInvalidJson) {
 TEST(OAuthJson, LimitsTheNesting) {
     EXPECT_NO_THROW(OAuth::parseJsonObject("{\"a\": " + std::string(62, '[') + std::string(62, ']') + "}"));
     EXPECT_THROW(OAuth::parseJsonObject("{\"a\": " + std::string(100000, '[') + std::string(100000, ']') + "}"), std::runtime_error);
-}
-
-TEST(OAuthJwt, ReadsTheExpiry) {
-    EXPECT_EQ(OAuth::jwtExpiry(makeJwt(R"({"sub":"user","exp":1765230000})")), 1765230000);
-    EXPECT_EQ(OAuth::jwtExpiry(makeJwt(R"({"exp":1765230000.75})")), 1765230000);
-    // The payload length makes base64url use 1 and 2 characters in the last group.
-    EXPECT_EQ(OAuth::jwtExpiry(makeJwt(R"({"exp":1})")), 1);
-    EXPECT_EQ(OAuth::jwtExpiry(makeJwt(R"({"exp":12})")), 12);
-    EXPECT_EQ(OAuth::jwtExpiry(makeJwt(R"({"exp":123})")), 123);
-}
-
-TEST(OAuthJwt, HasNoExpiryIfItCannotBeRead) {
-    EXPECT_EQ(OAuth::jwtExpiry(""), std::nullopt);
-    EXPECT_EQ(OAuth::jwtExpiry("opaque-access-token"), std::nullopt);
-    EXPECT_EQ(OAuth::jwtExpiry("a.b"), std::nullopt);
-    EXPECT_EQ(OAuth::jwtExpiry(makeJwt(R"({"exp":1})") + ".x.y"), std::nullopt); // JWE has 5 parts
-    EXPECT_EQ(OAuth::jwtExpiry(makeJwt(R"({"sub":"user"})")), std::nullopt);
-    EXPECT_EQ(OAuth::jwtExpiry(makeJwt(R"({"exp":"1765230000"})")), std::nullopt);
-    EXPECT_EQ(OAuth::jwtExpiry(makeJwt(R"({"exp":1.7e9})")), std::nullopt);
-    EXPECT_EQ(OAuth::jwtExpiry(makeJwt(R"({"exp":12345678901234567890})")), std::nullopt);
-    EXPECT_EQ(OAuth::jwtExpiry(makeJwt("not json")), std::nullopt);
-    EXPECT_EQ(OAuth::jwtExpiry("eyJhbGciOiJSUzI1NiJ9.eyJleHAiOjF9=.c2ln"), std::nullopt); // padding
-    EXPECT_EQ(OAuth::jwtExpiry("eyJhbGciOiJSUzI1NiJ9.eyJleH+iOjF9.c2ln"), std::nullopt); // not base64url
 }
 
 TEST(OAuthEndpoints, ResolvesClickHouseCloudHosts) {
