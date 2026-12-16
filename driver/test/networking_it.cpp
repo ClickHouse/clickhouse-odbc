@@ -1,5 +1,8 @@
 #include <charconv>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <span>
 #include <random>
 #include <asio.hpp>
@@ -824,6 +827,33 @@ TEST_F(NetworkingTest, RedirectSchemeChangeRejected)
         ("1:[HY000][1]Redirect to a different scheme is not allowed: " + target).c_str());
 }
 
+/**
+ * A server or a proxy can copy the Authorization header of the request into its error response.
+ * The diagnostics show "******" instead of the credential: the Basic credentials, an AccessToken,
+ * also in an exception in the middle of a result.
+ */
+TEST_F(NetworkingTest, CredentialInAnErrorResponseIsMasked)
+{
+    // "default:" in Base64
+    setResponse(KeepAlive::KeepAlive, makeErrorResponse("HTTP/1.1 400 Bad Request", "62",
+        "Bad request. Authorization: Basic ZGVmYXVsdDo=, again: ZGVmYXVsdDo=\n"));
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+        "1:[HY000][1]HTTP status code: 400\nReceived error:\nBad request. Authorization: Basic ******, again: ******\n\n");
+
+    reconnect("AccessToken=abc.def.ghi;");
+    setResponse(KeepAlive::KeepAlive, makeErrorResponse("HTTP/1.1 400 Bad Request", "62",
+        "Bad request. Authorization: Bearer abc.def.ghi\n"));
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+        "1:[HY000][1]HTTP status code: 400\nReceived error:\nBad request. Authorization: Bearer ******\n\n");
+
+    const std::string message = "Code: 395. DB::Exception: Authorization: Bearer abc.def.ghi. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)\n";
+    ClickHouseResponseGenerator gen{};
+    gen.generate(1024).append(taggedException("abcdefgh", message)).chunk(1000);
+    setResponse(KeepAlive::Close, gen.make_response("X-ClickHouse-Exception-Tag: abcdefgh\r\n"));
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+        "1:[HY000][1]ClickHouse exception: Code: 395. DB::Exception: Authorization: Bearer ******. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)\n");
+}
+
 namespace {
 
 std::string base64Url(const std::string & data)
@@ -1315,6 +1345,53 @@ TEST_F(NetworkingOAuthTest, IncompleteTokenExchangeResponseIsNotUsed)
     EXPECT_TRUE(diag.starts_with("1:[HY000][1]Could not read the response of the token exchange endpoint: ")) << diag;
     EXPECT_EQ(token_exchange.requests().size(), 1);
     EXPECT_TRUE(server.requests().empty());
+}
+
+/**
+ * The server can copy the Authorization header of the request into its error response, also when
+ * it rejects the JWT. The JWTs are not in the diagnostics or in the log: not in the error that
+ * the driver logs before it sends the read again, not in the error of the second request, and not
+ * in an exception in the middle of a result.
+ */
+TEST_F(NetworkingOAuthTest, JwtInAServerResponseIsMasked)
+{
+    const auto log_file = (std::filesystem::temp_directory_path()
+        / ("clickhouse-odbc-networking-it-" + std::to_string(std::random_device{}()) + ".log")).string();
+    const std::string jwt_1 = makeJwt("jwt-1", 3600);
+    const std::string jwt_2 = makeJwt("jwt-2", 3600);
+    token_exchange.pushResponse(makeTokenExchangeResponse(jwt_1));
+    token_exchange.pushResponse(makeTokenExchangeResponse(jwt_2));
+    server.pushResponse(makeErrorResponse("HTTP/1.1 403 Forbidden", "516",
+        "Code: 516. DB::Exception: JWT " + jwt_1 + ": Authentication failed. (AUTHENTICATION_FAILED)\n"));
+    server.pushResponse(makeErrorResponse("HTTP/1.1 400 Bad Request", "62",
+        "Code: 62. DB::Exception: Authorization: Bearer " + jwt_2 + ". (SYNTAX_ERROR)\n"));
+    connectWithOAuth("OAuthAccessToken=access-1;DriverLog=yes;DriverLogFile=" + log_file + ";");
+
+    const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+    EXPECT_EQ(diag, "1:[HY000][1]HTTP status code: 400\nReceived error:\n"
+        "Code: 62. DB::Exception: Authorization: Bearer ******. (SYNTAX_ERROR)\n\n");
+    ASSERT_EQ(server.requests().size(), 2);
+
+    ClickHouseResponseGenerator gen{};
+    gen.generate(1024).append(taggedException("abcdefgh",
+        "Code: 395. DB::Exception: " + jwt_2 + ". (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)\n")).chunk(1000);
+    setResponse(KeepAlive::Close, gen.make_response("X-ClickHouse-Exception-Tag: abcdefgh\r\n"));
+    EXPECT_EQ(diagnosticsOf([&] { fetch_sum(stmt); }),
+        "1:[HY000][1]ClickHouse exception: Code: 395. DB::Exception: ******. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)\n");
+    EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer " + jwt_2)) << server.requests().back().headers;
+
+    // Turn the log off before reading it.
+    reconnect("DriverLog=no;");
+    std::ifstream log_stream(log_file);
+    const std::string log((std::istreambuf_iterator<char>(log_stream)), std::istreambuf_iterator<char>());
+    log_stream.close();
+    std::error_code ec;
+    std::filesystem::remove(log_file, ec);
+    EXPECT_NE(log.find("sending the read again with a new one. Received error: Code: 516. DB::Exception: JWT ******: Authentication failed."), std::string::npos) << log;
+    EXPECT_NE(log.find("Authorization: Bearer ******. (SYNTAX_ERROR)"), std::string::npos) << log;
+    EXPECT_EQ(log.find(jwt_1), std::string::npos) << log;
+    EXPECT_EQ(log.find(jwt_2), std::string::npos) << log;
+    EXPECT_EQ(log.find("access-1"), std::string::npos) << log;
 }
 
 /**

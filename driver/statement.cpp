@@ -249,11 +249,12 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
 
             Poco::URI location(redirect_url);
             location.setUserInfo("");
-            LOG("Redirected to " << location.toString() << ", redirect index=" << redirect_count + 1 << "/" << connection.redirect_limit);
+            const auto loggable_location = response->maskCredentials(location.toString());
+            LOG("Redirected to " << loggable_location << ", redirect index=" << redirect_count + 1 << "/" << connection.redirect_limit);
 
             // Never follow a redirect to another scheme: e.g. https -> http would send the credentials in clear text.
             if (Poco::UTF8::icompare(location.getScheme(), scheme) != 0)
-                throw std::runtime_error("Redirect to a different scheme is not allowed: " + location.toString());
+                throw std::runtime_error("Redirect to a different scheme is not allowed: " + loggable_location);
 
             if (hasQueryParameter(location))
                 url_has_query_parameter = true;
@@ -302,7 +303,7 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
             LOG("HTTP status code " << response->getStatus() << " without an exception code of the server, e.g. from a proxy. The driver does not send the request again. The next request gets a new JWT.");
         }
         else if (isReadOnlyQuery(prepared_query) && !url_has_query_parameter) {
-            LOG("The server rejected the ClickHouse JWT, sending the read again with a new one. Received error: " << response->readAll(1 << 20));
+            LOG("The server rejected the ClickHouse JWT, sending the read again with a new one. Received error: " << response->maskCredentials(response->readAll(1 << 20)));
             request.url = request_url;
             request.headers.front() = connection.buildAuthorizationHeader();
             send_request();
@@ -325,7 +326,8 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
         if (status == 307 || status == 308) {
             error_message << "Redirect count exceeded" << std::endl << "Redirect limit: " << connection.redirect_limit << std::endl;
         } else {
-            error_message << "HTTP status code: " << status << std::endl << "Received error:" << std::endl << response->readAll(1 << 20) << std::endl;
+            // The server, or a proxy, can copy the Authorization header of the request into the error.
+            error_message << "HTTP status code: " << status << std::endl << "Received error:" << std::endl << response->maskCredentials(response->readAll(1 << 20)) << std::endl;
         }
         LOG(error_message.str());
 
