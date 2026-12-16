@@ -1,5 +1,9 @@
 name: Build and Test - Linux
 
+# The Cloud tests (the steps that check CLOUD_TESTS_ENABLED) run after a merge to master, in the
+# nightly run, in a manual run and for a release. On a pull request they run only when a maintainer
+# adds the tests:run-cloud label: then tests-cloud-label.yml calls this workflow with `cloud: true`.
+# A pull request from a fork has no secrets, so it never runs them.
 on:
   workflow_dispatch:
     inputs:
@@ -17,13 +21,22 @@ on:
     types:
       - published
       - prereleased
+  workflow_call:
+    inputs:
+      cloud:
+        description: "Run the Cloud tests on a pull request, with only the build configurations that run them"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   # Publishing a pre-release triggers both `published` and `prereleased`, only one run is needed.
-  group: linux-${{ github.head_ref || (github.event_name == 'release' && github.ref) || github.run_id }}
+  # A call for the tests:run-cloud label has the same head_ref as the run of the pull request, so it
+  # gets a group of its own: else one run would cancel the other. A branch name cannot contain `:`,
+  # so no other run has this group.
+  group: linux-${{ inputs.cloud && 'cloud:' || '' }}${{ github.head_ref || (github.event_name == 'release' && github.ref) || github.run_id }}
   cancel-in-progress: true
 
 defaults:
@@ -37,15 +50,18 @@ jobs:
     with:
       main: newest
       # Each other version runs this build configuration only, so that the server version does not
-      # multiply the build matrix. `head` is the nightly build of master.
-      extra_jobs: '[{"os": "ubuntu-22.04", "odbc_provider": "UnixODBC", "compiler": "Clang", "build_type": "Debug", "architecture": "x86_64"}]'
-      extra_tags: '["head-alpine"]'
+      # multiply the build matrix. `head` is the nightly build of master. A call for the
+      # tests:run-cloud label runs no other version: they run no Cloud tests.
+      extra_jobs: >-
+        ${{ inputs.cloud && '[]' || '[{"os": "ubuntu-22.04", "odbc_provider": "UnixODBC", "compiler": "Clang", "build_type": "Debug", "architecture": "x86_64"}]' }}
+      extra_tags: ${{ inputs.cloud && '[]' || '["head-alpine"]' }}
 
   build_and_test:
     needs: versions
 
     env:
-      CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
+      # On a pull request, only a call for the tests:run-cloud label runs the Cloud tests.
+      CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' && (github.event_name != 'pull_request' || inputs.cloud == true) }}
       JWT_TESTS_ENABLED: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY != '' }}
       # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
       # (test/run_cloud_tests.*).
@@ -64,7 +80,8 @@ jobs:
         os: [ubuntu-22.04]
         odbc_provider: [UnixODBC]
         compiler: [Clang, GCC]
-        build_type: [Debug, Release]
+        # A call for the tests:run-cloud label builds only Release, the build type of the Cloud tests.
+        build_type: ${{ fromJSON(inputs.cloud && '["Release"]' || '["Debug", "Release"]') }}
         architecture: [x86_64]
         # The ClickHouse server versions (.github/clickhouse-versions.json): the build configurations
         # above run with the newest supported release; the default version, the other supported

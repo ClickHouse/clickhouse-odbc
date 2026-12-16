@@ -1,0 +1,84 @@
+name: Cloud tests by label
+
+# Runs the Cloud tests of Linux.yml, Windows.yml and macOS.yml on a pull request from a branch of
+# this repository when a maintainer adds the tests:run-cloud label. Each call builds only the
+# configurations that run the Cloud tests: Release (Clang and GCC on Linux), and x64 on Windows.
+# The run removes the label when it ends, so to run the tests again, add the label again.
+# Without the label, the Cloud tests run after a merge to master, nightly, in a manual run and for a
+# release (Linux and macOS).
+on:
+  # Not pull_request_target: that would run the code of a fork with the secrets. pull_request gives
+  # the secrets to a branch of this repository only, and the jobs below run only for such a branch.
+  pull_request:
+    types: [labeled]
+
+permissions: {}
+
+# No `concurrency` here: each called workflow has its own group for a call with `cloud: true`, and a
+# caller in the same group as its callee would wait for itself.
+jobs:
+  linux:
+    name: Linux
+    if: >-
+      github.triggering_actor != 'dependabot[bot]' &&
+      github.event.label.name == 'tests:run-cloud' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/Linux.yml
+    # GitHub checks the permissions of each job of a called workflow before the run starts, also of a
+    # job that is skipped. Linux.yml has a `publish` job (for a release only, so it is skipped here)
+    # with `contents: write`, so this call must allow it. The top-level `permissions: contents: read`
+    # of Linux.yml still gives build_and_test, which runs the pull request code, a read-only token.
+    permissions:
+      contents: write
+    # The called workflow gets the secrets that it uses, as in its own pull_request run.
+    secrets: inherit
+    with:
+      cloud: true
+
+  windows:
+    name: Windows
+    if: >-
+      github.triggering_actor != 'dependabot[bot]' &&
+      github.event.label.name == 'tests:run-cloud' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/Windows.yml
+    permissions:
+      contents: read
+    secrets: inherit
+    with:
+      cloud: true
+
+  macos:
+    name: macOS
+    if: >-
+      github.triggering_actor != 'dependabot[bot]' &&
+      github.event.label.name == 'tests:run-cloud' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    uses: ./.github/workflows/macOS.yml
+    # contents: write for the `publish` job of macOS.yml, as for Linux.yml above.
+    permissions:
+      contents: write
+    secrets: inherit
+    with:
+      cloud: true
+
+  remove-label:
+    name: Remove the tests:run-cloud label
+    needs: [linux, windows, macos]
+    if: >-
+      always() &&
+      github.event.label.name == 'tests:run-cloud' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # A separate job, so that the pull request code in the test jobs never gets a token that can
+    # write to the pull request.
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Remove the label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: gh api -X DELETE "repos/$REPO/issues/$NUMBER/labels/tests%3Arun-cloud" || true
