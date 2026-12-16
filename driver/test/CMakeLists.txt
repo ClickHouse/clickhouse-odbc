@@ -251,6 +251,10 @@ function (declare_odbc_test_targets libname UNICODE)
     # never into ${libname}-impl, which is also what the driver library is built from.
     if (OS_LINUX OR OS_DARWIN)
         target_link_libraries (${libname}-client-it PRIVATE ch_contrib::unixodbc ch_contrib::nanodbc)
+        # tls_handshake_it.cpp reads the TLS handshake of the driver code in this program from the bundled OpenSSL
+        # (on Windows, curl uses Schannel).
+        target_sources (${libname}-client-it PRIVATE tls_handshake_it.cpp)
+        target_link_libraries (${libname}-client-it PRIVATE OpenSSL::SSL OpenSSL::Crypto)
     else()
         target_link_libraries (${libname}-client-it PRIVATE ODBC::App)
     endif()
