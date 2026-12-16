@@ -65,16 +65,6 @@ TEST(TLSHandshakeTest, UsesTLS13AndTheHybridGroup) {
     if (enabled == nullptr || std::string(enabled) != "1")
         GTEST_SKIP() << "runs only with CH_ODBC_TEST_TLS_HANDSHAKE=1 (test/run_cloud_tests.sh sets it)";
 
-    {
-        std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> probe(SSL_CTX_new(TLS_client_method()), &SSL_CTX_free);
-        ASSERT_NE(probe, nullptr) << "SSL_CTX_new() failed";
-        const bool has_hybrid_group = (SSL_CTX_set1_groups_list(probe.get(), "X25519MLKEM768") == 1);
-        ERR_clear_error();
-        if (!has_hybrid_group)
-            GTEST_SKIP() << "the bundled " << OpenSSL_version(OPENSSL_VERSION)
-                         << " has no X25519MLKEM768 (OpenSSL has it from 3.5)";
-    }
-
     static const int context_index = CRYPTO_get_ex_new_index(CRYPTO_EX_INDEX_SSL_CTX, 0, nullptr, onNewContext, nullptr, nullptr);
     ASSERT_GE(context_index, 0) << "CRYPTO_get_ex_new_index() failed";
     takeHandshakes();
@@ -101,6 +91,17 @@ TEST(TLSHandshakeTest, UsesTLS13AndTheHybridGroup) {
     }
     statement.deallocateSelf();
     const auto finished = takeHandshakes();
+
+    // After the query, so that the driver initializes OpenSSL as in an application.
+    {
+        std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> probe(SSL_CTX_new(TLS_client_method()), &SSL_CTX_free);
+        ASSERT_NE(probe, nullptr) << "SSL_CTX_new() failed";
+        const bool has_hybrid_group = (SSL_CTX_set1_groups_list(probe.get(), "X25519MLKEM768") == 1);
+        ERR_clear_error();
+        if (!has_hybrid_group)
+            GTEST_SKIP() << "the bundled " << OpenSSL_version(OPENSSL_VERSION)
+                         << " has no X25519MLKEM768 (OpenSSL has it from 3.5)";
+    }
 
     EXPECT_FALSE(query_failed) << "SELECT 1 failed";
     ASSERT_FALSE(finished.empty()) << "no TLS handshake of the driver finished";
