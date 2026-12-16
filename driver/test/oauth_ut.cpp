@@ -116,6 +116,14 @@ TEST(OAuthEndpoints, AllowsHttpsAndLoopbackHttpOnly) {
     EXPECT_FALSE(OAuth::isAllowedEndpointUrl(""));
 }
 
+TEST(OAuthEndpoints, LoggableUrlHasNoCredentials) {
+    EXPECT_EQ(OAuth::loggableEndpointUrl("https://user:pa55word@idp.example.com:8443/oauth/token?key=s3cret#x"), "https://idp.example.com:8443");
+    EXPECT_EQ(OAuth::loggableEndpointUrl("https://idp.example.com/oauth/token?key=s3cret"), "https://idp.example.com");
+    EXPECT_EQ(OAuth::loggableEndpointUrl("http://[::1]:8080/x"), "http://[::1]:8080");
+    EXPECT_EQ(OAuth::loggableEndpointUrl("s3cret"), "******");
+    EXPECT_EQ(OAuth::loggableEndpointUrl("http://[::1"), "******");
+}
+
 TEST(OAuthTokenProvider, NeedsATokenAndTheEndpoints) {
     auto settings = [] (const std::string & host) {
         OAuth::Settings settings;
