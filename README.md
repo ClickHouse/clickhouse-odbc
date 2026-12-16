@@ -156,7 +156,7 @@ Renewal of the JWT:
 
 When the server rejects the JWT before the query starts (for example, a JWT without an `exp` claim, a revoked JWT, or a clock that is not right), the driver forgets the JWT, and the next request gets a new one. The driver sends the request again, once, with a new JWT, only if all of these are true:
 
-- The query is a read: after white space and comments, its first word is `SELECT`, `SHOW`, `DESCRIBE`, `DESC` or `EXISTS`; it is one query (no second query after a `;`); and it has no `INTO OUTFILE`.
+- The query is a read: after white space and comments, its first word is `SELECT`, `SHOW`, `DESCRIBE`, `DESC` or `EXISTS`; it is one query (no second query after a `;` or `\G`); it has no `INTO OUTFILE`; and the lexer of the server finds no error in it (for example, a quote or a comment that is not closed). The driver reads the query with a copy of the lexer of the server, as for the parameter markers, so strings, quoted names, heredocs and comments count as the server reads them.
 - The URL, and the URL of each redirect, have no `query` parameter. The server puts the `query` parameter and the request body together into one query.
 
 Otherwise, the statement fails with SQLSTATE 28000. The driver does not know if a write ran, so it does not send the write again: the application decides if it executes the statement again. The driver also does not send a request again if:
