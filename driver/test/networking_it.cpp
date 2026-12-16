@@ -881,7 +881,8 @@ std::int64_t secondsSinceEpoch()
 }
 
 // An unsigned JWT with an `exp` claim `expires_in` seconds from now. `id` tells the tokens apart.
-// The driver must not read it (TokensAreNotDecoded); the other tests use opaque tokens.
+// The driver reads the `exp` claim of the ClickHouse JWT (JwtIsRenewedBeforeItExpires), but not of
+// the access token (AccessTokenIsNotDecoded). The other tests use opaque tokens without a claim.
 std::string makeJwt(const std::string & id, std::int64_t expires_in)
 {
     return base64Url(R"({"alg":"RS256","typ":"JWT"})") + "."
@@ -954,7 +955,8 @@ TEST_F(NetworkingOAuthTest, AccessTokenIsExchangedForAJwt)
         EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer " + jwt)) << server.requests().back().headers;
     }
 
-    // The driver uses the JWT until the server rejects it, so it exchanges the access token once only.
+    // The JWT has no `exp` claim, so the driver uses it until the server rejects it: it exchanges the
+    // access token once only.
     const auto exchanges = token_exchange.requests();
     ASSERT_EQ(exchanges.size(), 1);
     EXPECT_TRUE(exchanges[0].headers.starts_with("POST /.api/auth/tokenExchange HTTP/1.1\r\n")) << exchanges[0].headers;
@@ -964,24 +966,63 @@ TEST_F(NetworkingOAuthTest, AccessTokenIsExchangedForAJwt)
 }
 
 /**
- * The driver does not decode the tokens. The `exp` claims of the JWT and of the access token have
- * passed, but the driver does not read them: it uses the tokens until a server rejects them.
+ * The access token is opaque to the driver (RFC 6749, section 1.4): its `exp` claim has passed,
+ * but the driver does not read it. It uses the access token until the token exchange endpoint
+ * rejects it.
  */
-TEST_F(NetworkingOAuthTest, TokensAreNotDecoded)
+TEST_F(NetworkingOAuthTest, AccessTokenIsNotDecoded)
 {
     const auto access_token = makeJwt("access-1", -60);
-    const auto jwt = makeJwt("jwt-1", -60);
-    token_exchange.pushResponse(makeTokenExchangeResponse(jwt));
+    token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
     connectWithOAuth("OAuthAccessToken=" + access_token + ";");
 
     for (int i = 0; i < 3; ++i) {
         ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
-        EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer " + jwt)) << server.requests().back().headers;
+        EXPECT_TRUE(hasHeader(server.requests().back(), "Authorization: Bearer jwt-1")) << server.requests().back().headers;
     }
 
     const auto exchanges = token_exchange.requests();
     ASSERT_EQ(exchanges.size(), 1);
     EXPECT_TRUE(hasHeader(exchanges[0], "Authorization: Bearer " + access_token)) << exchanges[0].headers;
+}
+
+/**
+ * The driver reads the `exp` claim of the ClickHouse JWT, and gets a new JWT before a request when
+ * the JWT expires in less than 30 seconds. So no request goes to the server with an expired JWT,
+ * also no INSERT, which the driver does not send again after a rejected JWT. A JWT whose `exp` is
+ * further away is used again. A new JWT is used for the request that it was exchanged for, also if
+ * it expires soon.
+ */
+TEST_F(NetworkingOAuthTest, JwtIsRenewedBeforeItExpires)
+{
+    const std::vector<std::string> jwts = {
+        makeJwt("jwt-1", -60), // has expired
+        makeJwt("jwt-2", 10),  // expires in less than 30 seconds
+        makeJwt("jwt-3", 3600),
+    };
+    for (const auto & jwt : jwts)
+        token_exchange.pushResponse(makeTokenExchangeResponse(jwt));
+    connectWithOAuth("OAuthAccessToken=access-1;");
+
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    auto query = fromUTF8<PTChar>("INSERT INTO src VALUES (1), (2), (3)");
+    ODBC_CALL_ON_STMT_THROW(stmt, SQLExecDirect(stmt, ptcharCast(query.data()), SQL_NTS));
+    ODBC_CALL_ON_STMT_THROW(stmt, SQLFreeStmt(stmt, SQL_CLOSE));
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+    ASSERT_EQ(fetch_sum(stmt), data.expected_sum());
+
+    const auto requests = server.requests();
+    ASSERT_EQ(requests.size(), 4);
+    EXPECT_TRUE(hasHeader(requests[0], "Authorization: Bearer " + jwts[0])) << requests[0].headers;
+    EXPECT_TRUE(hasHeader(requests[1], "Authorization: Bearer " + jwts[1])) << requests[1].headers;
+    EXPECT_NE(requests[1].body.find("INSERT INTO src"), std::string::npos) << requests[1].body;
+    EXPECT_TRUE(hasHeader(requests[2], "Authorization: Bearer " + jwts[2])) << requests[2].headers;
+    EXPECT_TRUE(hasHeader(requests[3], "Authorization: Bearer " + jwts[2])) << requests[3].headers;
+
+    const auto exchanges = token_exchange.requests();
+    ASSERT_EQ(exchanges.size(), 3);
+    for (const auto & exchange : exchanges)
+        EXPECT_TRUE(hasHeader(exchange, "Authorization: Bearer access-1")) << exchange.headers;
 }
 
 /**

@@ -270,10 +270,12 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
     const auto request_url = request.url;
     send_request();
 
-    // With OAuth, the driver does not decode the ClickHouse JWT, so it does not know when the JWT
-    // expires: it uses the JWT until the server rejects it. The server adds the X-ClickHouse-Query-Id
-    // header only after it has authenticated the request, so a rejected JWT gives an authentication
-    // error without this header. Like clickhouse-connect (its pull request #1240), the driver then:
+    // With OAuth, the driver gets a new ClickHouse JWT before its `exp` claim (see
+    // OAuth::TokenProvider::getJWT), but the server can still reject a JWT: e.g. a JWT without an
+    // `exp` claim, a revoked JWT, or a clock that is not right. The server adds the
+    // X-ClickHouse-Query-Id header only after it has authenticated the request, so a rejected JWT
+    // gives an authentication error without this header. Like clickhouse-connect (its pull request
+    // #1240), the driver then:
     // - gets a new JWT and sends a read (see isReadOnlyQuery) again, once. The URL, and the URL of
     //   each redirect, must not have a `query` parameter (see hasQueryParameter): with SQL in the
     //   URL, a body that is a read can be a part of a write;

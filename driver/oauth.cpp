@@ -2,18 +2,26 @@
 #include "driver/driver.h"
 #include "driver/exception.h"
 
+#include <Poco/Base64Decoder.h>
+#include <Poco/Base64Encoder.h> // Poco::BASE64_URL_ENCODING, for Poco::Base64Decoder
 #include <Poco/JSONString.h>
 #include <Poco/URI.h>
 
 #include <array>
 #include <chrono>
+#include <iterator>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 
 namespace OAuth {
 
 namespace {
+
+// A new JWT is requested when the current one expires in less than this, by the `exp` claim of the
+// JWT. clickhouse-client uses the same time for its tokens.
+constexpr std::int64_t expiration_buffer_seconds = 30;
 
 // The limit for the response of an OAuth endpoint.
 constexpr std::size_t max_response_size = 1 << 20;
@@ -39,6 +47,11 @@ const std::array<std::pair<std::string_view, CloudEndpoints>, 3> cloud_endpoints
         },
     },
 }};
+
+// Seconds since the epoch.
+std::int64_t now() {
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+}
 
 std::string toLower(std::string value) {
     for (auto & ch : value) {
@@ -310,6 +323,21 @@ private:
     std::size_t pos = 0;
 };
 
+// Decodes base64url (RFC 4648, section 5), with or without padding. Empty if the text is not valid.
+std::optional<std::string> decodeBase64Url(const std::string & text) {
+    try {
+        std::istringstream in(text);
+        Poco::Base64Decoder decoder(in, Poco::BASE64_URL_ENCODING | Poco::BASE64_NO_PADDING);
+        std::string out{std::istreambuf_iterator<char>(decoder), std::istreambuf_iterator<char>()};
+        if (decoder.bad())
+            return std::nullopt;
+        return out;
+    }
+    catch (const std::exception &) {
+        return std::nullopt; // Poco::DataFormatException: a character that is not base64url
+    }
+}
+
 // The error codes of RFC 6749 (sections 4.1.2.1 and 5.2) and RFC 6750 (section 3.1).
 constexpr std::string_view known_error_codes[] = {
     "access_denied", "insufficient_scope", "invalid_client", "invalid_grant", "invalid_request",
@@ -426,6 +454,42 @@ std::string bearerAuthorizationHeader(const std::string & token) {
     return "Authorization: Bearer " + token;
 }
 
+std::optional<std::int64_t> jwtExpiry(const std::string & jwt) {
+    // header.payload.signature (RFC 7515, section 7.1)
+    const auto first_dot = jwt.find('.');
+    const auto second_dot = (first_dot == std::string::npos ? std::string::npos : jwt.find('.', first_dot + 1));
+    if (second_dot == std::string::npos || jwt.find('.', second_dot + 1) != std::string::npos)
+        return std::nullopt;
+
+    const auto payload = decodeBase64Url(jwt.substr(first_dot + 1, second_dot - first_dot - 1));
+    if (!payload)
+        return std::nullopt;
+
+    std::map<std::string, JsonValue> claims;
+    try {
+        claims = parseJsonObject(*payload);
+    }
+    catch (const std::exception &) {
+        return std::nullopt;
+    }
+
+    const auto exp = claims.find("exp");
+    if (exp == claims.end() || exp->second.type != JsonValue::Type::Number)
+        return std::nullopt;
+
+    // A NumericDate (RFC 7519, section 2) can have a fraction. The text is a JSON number, which the
+    // classic locale reads whatever the locale of the application is.
+    std::istringstream in(exp->second.text);
+    in.imbue(std::locale::classic());
+    double seconds = 0;
+    in >> seconds;
+    // 2^62 seconds are far after any date, and the value fits in std::int64_t.
+    constexpr double max_seconds = 4611686018427387904.0;
+    if (in.fail() || !in.eof() || !(seconds > 0 && seconds < max_seconds))
+        return std::nullopt;
+    return static_cast<std::int64_t>(seconds);
+}
+
 TokenProvider::TokenProvider(Settings settings_)
     : settings(std::move(settings_))
     , access_token(settings.access_token)
@@ -480,6 +544,10 @@ TokenProvider::Response TokenProvider::post(const std::string & endpoint, const 
     return {status, std::move(response_body)};
 }
 
+bool TokenProvider::jwtExpired() const {
+    return (jwt_expires_at && now() >= *jwt_expires_at - expiration_buffer_seconds);
+}
+
 bool TokenProvider::exchangeAccessToken(std::string & rejection) {
     LOG("OAuth: exchanging the access token for a ClickHouse JWT at " << loggableEndpointUrl(settings.token_exchange_url));
 
@@ -512,13 +580,22 @@ bool TokenProvider::exchangeAccessToken(std::string & rejection) {
     }
 
     jwt = tokenMember(members, "token", "token exchange endpoint");
-    LOG("OAuth: received a ClickHouse JWT");
+    jwt_expires_at = jwtExpiry(jwt);
+    if (jwt_expires_at) {
+        LOG("OAuth: received a ClickHouse JWT, it expires in " << (*jwt_expires_at - now()) << " seconds");
+    }
+    else {
+        LOG("OAuth: received a ClickHouse JWT without an 'exp' claim that the driver can read, it is used until the server rejects it");
+    }
     return true;
 }
 
 std::string TokenProvider::getJWT() {
-    if (!jwt.empty())
-        return jwt;
+    if (!jwt.empty()) {
+        if (!jwtExpired())
+            return jwt;
+        LOG("OAuth: the ClickHouse JWT expires in less than " << expiration_buffer_seconds << " seconds, getting a new one");
+    }
 
     invalidateJWT();
 
@@ -531,6 +608,7 @@ std::string TokenProvider::getJWT() {
 
 void TokenProvider::invalidateJWT() {
     jwt.clear();
+    jwt_expires_at.reset();
 }
 
 } // namespace OAuth

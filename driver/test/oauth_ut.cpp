@@ -189,3 +189,95 @@ TEST(OAuthTokens, BearerHeaderHasNoControlCharacter) {
         }
     }
 }
+
+namespace {
+
+std::string encodeBase64Url(std::string_view data, bool padding = false) {
+    static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    std::string out;
+    std::uint32_t buffer = 0;
+    int bits = 0;
+    for (const unsigned char ch : data) {
+        buffer = (buffer << 8) | ch;
+        bits += 8;
+        while (bits >= 6) {
+            bits -= 6;
+            out += alphabet[(buffer >> bits) & 0x3F];
+        }
+    }
+    if (bits > 0)
+        out += alphabet[(buffer << (6 - bits)) & 0x3F];
+    while (padding && out.size() % 4 != 0)
+        out += '=';
+    return out;
+}
+
+const std::string jwt_header = encodeBase64Url(R"({"alg":"RS256","typ":"JWT"})");
+
+std::string jwtWithPayload(std::string_view payload) {
+    return jwt_header + "." + encodeBase64Url(payload) + ".c2lnbmF0dXJl";
+}
+
+} // anonymous namespace
+
+TEST(OAuthJwt, ReadsTheExpiry) {
+    EXPECT_EQ(OAuth::jwtExpiry(jwtWithPayload(R"({"sub":"x","exp":1700000000,"aud":["a",{"b":1}]})")), 1700000000);
+    EXPECT_EQ(OAuth::jwtExpiry(jwtWithPayload(R"({"exp":1.7e9})")), 1700000000);
+    EXPECT_EQ(OAuth::jwtExpiry(jwtWithPayload(R"({"exp":17E8})")), 1700000000);
+    EXPECT_EQ(OAuth::jwtExpiry(jwtWithPayload(R"({"exp":1700000000.5})")), 1700000000);
+    EXPECT_EQ(OAuth::jwtExpiry(jwtWithPayload(R"( { "exp" : 1 } )")), 1);
+    EXPECT_EQ(OAuth::jwtExpiry(jwt_header + "." + encodeBase64Url(R"({"exp":1700000000})") + "."), 1700000000);
+
+    // base64url has '-' and '_' where base64 has '+' and '/'.
+    const std::string payload = R"({"exp":1700000000,"x":">>>???"})";
+    const auto encoded = encodeBase64Url(payload);
+    ASSERT_NE(encoded.find('-'), std::string::npos) << encoded;
+    ASSERT_NE(encoded.find('_'), std::string::npos) << encoded;
+    EXPECT_EQ(OAuth::jwtExpiry(jwt_header + "." + encoded + ".c2lnbmF0dXJl"), 1700000000);
+
+    // A JWT has no padding, but the driver reads it.
+    const std::string padded_payload = R"({"exp": 1700000000})";
+    ASSERT_NE(padded_payload.size() % 3, 0);
+    EXPECT_EQ(OAuth::jwtExpiry(jwt_header + "." + encodeBase64Url(padded_payload, true) + ".c2lnbmF0dXJl"), 1700000000);
+}
+
+TEST(OAuthJwt, NoExpiryForOtherTokens) {
+    for (const std::string payload : {
+        R"({"sub":"x"})",
+        R"({"exp":"1700000000"})",
+        R"({"exp":null})",
+        R"({"exp":true})",
+        R"({"exp":[1700000000]})",
+        R"({"exp":0})",
+        R"({"exp":-1})",
+        R"({"exp":-1.7e9})",
+        R"({"exp":1e400})",
+        R"({"exp":1e300})",
+        R"({"exp":1700000000,"exp":1700000001})",
+        R"({"exp":1700000000)",
+        R"([{"exp":1700000000}])",
+        R"("exp")",
+        "",
+    }) {
+        EXPECT_FALSE(OAuth::jwtExpiry(jwtWithPayload(payload)).has_value()) << payload;
+    }
+
+    const auto payload = encodeBase64Url(R"({"exp":1700000000,"x":">>>???"})");
+    auto standard_base64 = payload;
+    for (auto & ch : standard_base64)
+        ch = (ch == '-' ? '+' : (ch == '_' ? '/' : ch));
+    for (const std::string token : {
+        std::string(),
+        std::string("jwt-1"),
+        std::string("access-1"),
+        jwt_header + "." + payload,
+        payload,
+        jwt_header + "." + payload + ".c2lnbmF0dXJl.x",
+        jwt_header + "..c2lnbmF0dXJl",
+        jwt_header + "." + standard_base64 + ".c2lnbmF0dXJl",
+        jwt_header + "." + payload.substr(0, 10) + " " + payload.substr(10) + ".c2lnbmF0dXJl",
+        jwt_header + "." + payload + "%3D.c2lnbmF0dXJl",
+    }) {
+        EXPECT_FALSE(OAuth::jwtExpiry(token).has_value()) << token;
+    }
+}
