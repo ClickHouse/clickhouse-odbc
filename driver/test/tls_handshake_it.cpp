@@ -73,26 +73,30 @@ TEST(TLSHandshakeTest, UsesTLS13AndTheHybridGroup) {
     // it too.
     Environment environment{Driver::getInstance()};
     Connection connection{environment};
+    bool connected = true;
     try {
         connection.connect("DSN={" + TestEnvironment::getInstance().getDSN() + "};DriverLog=no");
     }
     catch (const std::exception &) {
-        FAIL() << "the connect with the DSN failed";
+        connected = false;
     }
-    ASSERT_EQ(connection.getUri().getScheme(), "https") << "the DSN does not use https";
+    const bool https = connected && connection.getUri().getScheme() == "https";
 
     bool query_failed = false;
-    auto & statement = connection.allocateChild<Statement>();
-    try {
-        statement.executeQuery("SELECT 1");
+    if (https) {
+        auto & statement = connection.allocateChild<Statement>();
+        try {
+            statement.executeQuery("SELECT 1");
+        }
+        catch (const std::exception &) {
+            query_failed = true;
+        }
+        statement.deallocateSelf();
     }
-    catch (const std::exception &) {
-        query_failed = true;
-    }
-    statement.deallocateSelf();
     const auto finished = takeHandshakes();
 
-    // After the query, so that the driver initializes OpenSSL as in an application.
+    // Not before the connection and the query: SSL_CTX_new() loads the OpenSSL configuration, and the driver must load
+    // it first, as in an application.
     {
         std::unique_ptr<SSL_CTX, decltype(&SSL_CTX_free)> probe(SSL_CTX_new(TLS_client_method()), &SSL_CTX_free);
         ASSERT_NE(probe, nullptr) << "SSL_CTX_new() failed";
@@ -103,6 +107,8 @@ TEST(TLSHandshakeTest, UsesTLS13AndTheHybridGroup) {
                          << " has no X25519MLKEM768 (OpenSSL has it from 3.5)";
     }
 
+    ASSERT_TRUE(connected) << "the connect with the DSN failed";
+    ASSERT_TRUE(https) << "the DSN does not use https";
     EXPECT_FALSE(query_failed) << "SELECT 1 failed";
     ASSERT_FALSE(finished.empty()) << "no TLS handshake of the driver finished";
     for (const auto & handshake : finished) {
