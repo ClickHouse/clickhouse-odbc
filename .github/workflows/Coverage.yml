@@ -235,6 +235,30 @@ jobs:
             -ignore-filename-regex='.*test[/\\].*' \
             -output-dir=./coverage-report
 
+    # Codecov shows on each PR which of the changed lines the tests run. codecov.yml makes its checks
+    # informational. The export reads both driver libraries: a line that only the ANSI build compiles
+    # is not in the Unicode library, so with the Unicode library alone it would not count.
+    - name: Export the coverage for Codecov
+      working-directory: ${{ github.workspace }}/build
+      run: |
+          "llvm-cov-$LLVM_VERSION" export ./driver/libclickhouseodbcw.so \
+            -object ./driver/libclickhouseodbc.so \
+            -instr-profile=./coverage.profdata \
+            -format=lcov \
+            -ignore-filename-regex='.*(test|contrib)[/\\].*' \
+            > ./coverage.lcov
+
+    # A PR from a fork has no access to the secret, so a failed upload does not fail the job.
+    # root_dir is the checkout: Codecov matches the paths of the report to the files of the repo there.
+    - name: Upload the coverage to Codecov
+      uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        files: ${{ github.workspace }}/build/coverage.lcov
+        disable_search: true
+        root_dir: ${{ github.workspace }}/source
+        fail_ci_if_error: false
+
     - name: Convert report to JSON
       working-directory: source
       run: |
