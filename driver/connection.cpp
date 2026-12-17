@@ -10,7 +10,10 @@
 #include <random>
 
 // Returns a value safe to write to the log or to an error message: secrets are masked.
-static std::string loggableValue(const std::string & key, const std::string & value) {
+std::string loggableValue(const std::string & key, const std::string & value) {
+    if (Poco::UTF8::icompare(key, INI_URL) == 0) {
+        return maskUrlPassword(value);
+    }
     if (
         Poco::UTF8::icompare(key, INI_PWD) == 0 ||
         Poco::UTF8::icompare(key, INI_PASSWORD) == 0 ||
@@ -175,6 +178,8 @@ void Connection::connect(const std::string & connection_string) {
 
     resetConfiguration();
     setConfiguration(cs_fields, dsn_fields);
+    database_at_connect = database;
+    metadata_id_at_connect = getAttrAs<SQLUINTEGER>(SQL_ATTR_METADATA_ID, SQL_FALSE);
 
     LOG("Creating session with " << proto << "://" << server << ":" << port);
 
@@ -196,6 +201,11 @@ void Connection::connect(const std::string & connection_string) {
             throw;
         }
     }
+}
+
+void Connection::resetConnectionAttributes() {
+    database = database_at_connect;
+    setAttr(SQL_ATTR_METADATA_ID, metadata_id_at_connect);
 }
 
 void Connection::resetConfiguration() {

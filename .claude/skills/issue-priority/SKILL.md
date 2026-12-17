@@ -203,7 +203,8 @@ Apply them in this order:
    give `Urgent`. It is a regression only when the latest release shows the
    problem and the release before it does not. Use releases, not
    pre-releases: `gh release list --repo ClickHouse/clickhouse-odbc
-   --exclude-pre-releases`. The tags are `vX.Y.Z.YYYYMMDD`; some older tags
+   --exclude-pre-releases`. The tags are `vX.Y.Z`. The tags up to
+   `v1.6.0.20261116` have a date part (`vX.Y.Z.YYYYMMDD`), and some of them
    have no `v` (for example `1.5.1.20251201`).
 
 Customer escalations follow their own process: this skill has no modifier for

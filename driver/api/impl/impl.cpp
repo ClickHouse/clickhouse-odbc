@@ -205,6 +205,15 @@ SQLRETURN SetConnectAttr(
                 connection.setAttr(SQL_ATTR_METADATA_ID, value);
                 return SQL_SUCCESS;
 
+#if defined(SQL_ATTR_RESET_CONNECTION)
+            // The Driver Manager sets it before it puts the connection into the pool.
+            case SQL_ATTR_RESET_CONNECTION:
+                if (reinterpret_cast<std::uintptr_t>(value) != SQL_RESET_CONNECTION_YES)
+                    throw SqlException("Invalid attribute value", "HY024");
+                connection.resetConnectionAttributes();
+                return SQL_SUCCESS;
+#endif
+
             case SQL_ATTR_ACCESS_MODE:
             case SQL_ATTR_ASYNC_ENABLE:
             case SQL_ATTR_AUTO_IPD:

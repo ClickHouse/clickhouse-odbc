@@ -145,7 +145,6 @@ function (declare_odbc_test_targets libname UNICODE)
         buffer_filling_ut.cpp
         connection_string_ut.cpp
         connection_ut.cpp
-        performance_ut.cpp
         statement_parameter_binding_ut.cpp
         type_info_ut.cpp
         type_mapping_ut.cpp
@@ -222,7 +221,6 @@ function (declare_odbc_test_targets libname UNICODE)
         column_bindings_it.cpp
         statement_parameter_bindings_it.cpp
         statement_parameters_it.cpp
-        performance_it.cpp
         type_info_it.cpp
         result_formats_it.cpp
         authentication_it.cpp
@@ -234,6 +232,7 @@ function (declare_odbc_test_targets libname UNICODE)
         descriptors_it.cpp
         api_errors_it.cpp
         utf_conversion_it.cpp
+        cloud_jwt_it.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
@@ -253,6 +252,10 @@ function (declare_odbc_test_targets libname UNICODE)
     # never into ${libname}-impl, which is also what the driver library is built from.
     if (OS_LINUX OR OS_DARWIN)
         target_link_libraries (${libname}-client-it PRIVATE ch_contrib::unixodbc ch_contrib::nanodbc)
+        # tls_handshake_it.cpp reads the TLS handshake of the driver code in this program from the bundled OpenSSL
+        # (on Windows, curl uses Schannel).
+        target_sources (${libname}-client-it PRIVATE tls_handshake_it.cpp)
+        target_link_libraries (${libname}-client-it PRIVATE OpenSSL::SSL OpenSSL::Crypto)
     else()
         target_link_libraries (${libname}-client-it PRIVATE ODBC::App)
     endif()

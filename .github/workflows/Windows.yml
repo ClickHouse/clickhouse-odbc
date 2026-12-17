@@ -1,16 +1,29 @@
 name: Build and Test - Windows
 
+# The Cloud tests (the steps that check CLOUD_TESTS_ENABLED) run after a merge to master, in the
+# nightly run and in a manual run. On a pull request they run only when a maintainer adds the
+# tests:run-cloud label: then tests-cloud-label.yml calls this workflow with `cloud: true`. A pull
+# request from a fork has no secrets, so it never runs them.
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 0 * * 1'
+    - cron: '53 0 * * *'
   push:
     branches: [ master ]
   pull_request:
     branches: [ '**' ]
+  workflow_call:
+    inputs:
+      cloud:
+        description: "Run the Cloud tests on a pull request, with only the build configurations that run them"
+        type: boolean
+        default: false
 
 concurrency:
-  group: windows-${{ github.head_ref || github.run_id }}
+  # A call for the tests:run-cloud label has the same head_ref as the run of the pull request, so it
+  # gets a group of its own: else one run would cancel the other. A branch name cannot contain `:`,
+  # so no other run has this group.
+  group: windows-${{ inputs.cloud && 'cloud:' || '' }}${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
 defaults:
@@ -19,10 +32,23 @@ defaults:
     working-directory: run
 
 jobs:
+  versions:
+    uses: ./.github/workflows/clickhouse-versions.yml
+    with:
+      main: default
+      # Each supported version runs x64 Debug only: it runs the Python and TLS tests, and no Cloud
+      # tests (the Cloud server does not change with the matrix). So a call for the tests:run-cloud
+      # label runs no other version.
+      extra_jobs: >-
+        ${{ inputs.cloud && '[]' || '[{"os": "windows-2025", "odbc_provider": "MDAC", "build_type": "Debug", "architecture": "x64", "wsl_distribution": "Ubuntu-24.04"}]' }}
+
   build_and_test:
+    needs: versions
 
     env:
-      CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
+      # On a pull request, only a call for the tests:run-cloud label runs the Cloud tests.
+      CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' && (github.event_name != 'pull_request' || inputs.cloud == true) }}
+      JWT_TESTS_ENABLED: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY != '' }}
       # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
       # (test/run_cloud_tests.*).
       CLOUD_TEST_SHARDS: 8
@@ -33,9 +59,16 @@ jobs:
       matrix:
         os: [windows-2025]
         odbc_provider: [MDAC]
-        build_type: [Debug, Release]
-        architecture: [x86, x64]
+        # A call for the tests:run-cloud label builds only Release x64, the configuration of the
+        # Cloud tests.
+        build_type: ${{ fromJSON(inputs.cloud && '["Release"]' || '["Debug", "Release"]') }}
+        architecture: ${{ fromJSON(inputs.cloud && '["x64"]' || '["x86", "x64"]') }}
         wsl_distribution: [Ubuntu-24.04]
+        # The ClickHouse server versions (.github/clickhouse-versions.json): the build configurations
+        # above run with the default version; each supported version runs one build configuration
+        # (the `versions` job).
+        clickhouse_version: ${{ fromJSON(needs.versions.outputs.main) }}
+        include: ${{ fromJSON(needs.versions.outputs.include) }}
 
     runs-on: ${{ matrix.os }}
 
@@ -116,6 +149,9 @@ jobs:
         dir ${{ github.workspace }}/build
 
     - name: Upload build artifacts
+      # The server version does not change the build: only the jobs of the main version upload, so that
+      # each artifact name is in the run once.
+      if: ${{ matrix.clickhouse_version == fromJSON(needs.versions.outputs.main)[0] }}
       uses: actions/upload-artifact@v4
       with:
           name: clickhouse-odbc-windows-${{ matrix.architecture }}-${{ matrix.build_type }}
@@ -259,13 +295,31 @@ jobs:
         Write-Host "List of enabled DSNs:"
         Get-OdbcDsn -DsnType "System"
 
-    - name: Enable WSL and Install Dependencies
+    - name: Enable WSL
       uses: Vampire/setup-wsl@v5
       with:
           distribution: ${{ matrix.wsl_distribution }}
-          additional-packages:
-            podman
-            podman-compose
+
+    - name: Install Dependencies in WSL
+      shell: wsl-bash {0}
+      run: |
+        # The additional-packages input of setup-wsl runs apt-get only once, so a short outage of the
+        # Ubuntu package servers (a mirror sync, an HTTP error, a DNS failure) failed the job. Here
+        # both commands run again after a pause. The install is in the loop too: `apt-get update`
+        # exits with 0 when it only warns that it could not download the package lists.
+        export DEBIAN_FRONTEND=noninteractive
+        attempts=5
+        for attempt in $(seq "$attempts"); do
+          if apt-get update && apt-get install --yes --no-install-recommends podman podman-compose; then
+            exit 0
+          fi
+          if (( attempt < attempts )); then
+            echo "::warning::apt-get failed (attempt $attempt of $attempts), trying again in 60 seconds"
+            sleep 60
+          fi
+        done
+        echo "::error::apt-get failed $attempts times"
+        exit 1
 
     - name: Generate the TLS test certificates
       if: ${{ matrix.architecture == 'x64' }}
@@ -284,6 +338,8 @@ jobs:
       shell: wsl-bash {0}
       run: |
         echo "Starting ClickHouse container"
+        # The server image tag that docker-compose.yml starts. WSL gets only the variables that WSLENV names.
+        export CLICKHOUSE_VERSION='${{ matrix.clickhouse_version }}'
         cd $(wslpath -u "${{ github.workspace }}/source/test/")
         compose_files=(-f docker-compose.yml)
         if [[ "${{ matrix.architecture }}" == x64 ]]; then
@@ -296,8 +352,14 @@ jobs:
         timeout 60s bash -c \
             'until curl -s -o /dev/null -w "%{http_code}" http://localhost:8123 | grep -q "200"; do sleep 2; done'
 
-        echo "Checking ClickHouse version"
-        curl -s http://localhost:8123/?query=SELECT%20VERSION%28%29
+        # One request with no retry: a retry would append its reply to the part of a reply that failed.
+        version=$(curl -sS --fail --max-time 10 'http://localhost:8123/?query=SELECT%20version()')
+        echo "ClickHouse $version (image tag $CLICKHOUSE_VERSION)"
+        expected=${CLICKHOUSE_VERSION%-alpine}
+        if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9.]+$ || ( $version != "$expected" && $version != "$expected".* ) ]]; then
+          echo "::error::The server is ClickHouse '$version', not $expected"
+          exit 1
+        fi
 
     - name: Ping ClickHouse Server from Windows
       run: |
@@ -308,12 +370,22 @@ jobs:
       run: |
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
+    - name: Sign the JWTs for the Cloud tests
+      id: jwt
+      if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && matrix.architecture == 'x64' && env.JWT_TESTS_ENABLED == 'true' }}
+      shell: bash
+      env:
+        CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY }}
+      run: bash ../source/test/cloud-jwt/ci-sign.sh
+
     - name: Test - Run C++ integration test in the Cloud
       timeout-minutes: 30
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && matrix.architecture == 'x64' }}
       working-directory: ${{ github.workspace }}/build
       env:
-        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:PerformanceTest*:DateTime*:ScalarFunctionsTest.CONVERT
+        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT
+        CLICKHOUSE_ODBC_TEST_JWT: ${{ steps.jwt.outputs.token }}
+        CLICKHOUSE_ODBC_TEST_JWT_EXPIRED: ${{ steps.jwt.outputs.expired_token }}
       run: |
         & "${{ github.workspace }}\source\test\run_cloud_tests.ps1" -Shards ([int]$env:CLOUD_TEST_SHARDS) `
           -BinDir "driver\test\${{ matrix.build_type }}" -Dsns "ClickHouse AWS ANSI ZSTD", "ClickHouse AWS Unicode ZSTD"

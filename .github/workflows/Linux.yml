@@ -1,9 +1,18 @@
 name: Build and Test - Linux
 
+# The Cloud tests (the steps that check CLOUD_TESTS_ENABLED) run after a merge to master, in the
+# nightly run, in a manual run and for a release. On a pull request they run only when a maintainer
+# adds the tests:run-cloud label: then tests-cloud-label.yml calls this workflow with `cloud: true`.
+# A pull request from a fork has no secrets, so it never runs them.
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Build as for this release tag, for example v1.7.0-beta.1 (no assets are published)"
+        required: false
+        default: ""
   schedule:
-    - cron: '0 0 * * 1'
+    - cron: '23 0 * * *'
   push:
     branches: [ master ]
   pull_request:
@@ -12,13 +21,22 @@ on:
     types:
       - published
       - prereleased
+  workflow_call:
+    inputs:
+      cloud:
+        description: "Run the Cloud tests on a pull request, with only the build configurations that run them"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   # Publishing a pre-release triggers both `published` and `prereleased`, only one run is needed.
-  group: linux-${{ github.head_ref || (github.event_name == 'release' && github.ref) || github.run_id }}
+  # A call for the tests:run-cloud label has the same head_ref as the run of the pull request, so it
+  # gets a group of its own: else one run would cancel the other. A branch name cannot contain `:`,
+  # so no other run has this group.
+  group: linux-${{ inputs.cloud && 'cloud:' || '' }}${{ github.head_ref || (github.event_name == 'release' && github.ref) || github.run_id }}
   cancel-in-progress: true
 
 defaults:
@@ -27,10 +45,24 @@ defaults:
     working-directory: run
 
 jobs:
+  versions:
+    uses: ./.github/workflows/clickhouse-versions.yml
+    with:
+      main: newest
+      # Each other version runs this build configuration only, so that the server version does not
+      # multiply the build matrix. `head` is the nightly build of master. A call for the
+      # tests:run-cloud label runs no other version: they run no Cloud tests.
+      extra_jobs: >-
+        ${{ inputs.cloud && '[]' || '[{"os": "ubuntu-22.04", "odbc_provider": "UnixODBC", "compiler": "Clang", "build_type": "Debug", "architecture": "x86_64"}]' }}
+      extra_tags: ${{ inputs.cloud && '[]' || '["head-alpine"]' }}
+
   build_and_test:
+    needs: versions
 
     env:
-      CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
+      # On a pull request, only a call for the tests:run-cloud label runs the Cloud tests.
+      CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' && (github.event_name != 'pull_request' || inputs.cloud == true) }}
+      JWT_TESTS_ENABLED: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY != '' }}
       # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
       # (test/run_cloud_tests.*).
       CLOUD_TEST_SHARDS: 8
@@ -48,43 +80,14 @@ jobs:
         os: [ubuntu-22.04]
         odbc_provider: [UnixODBC]
         compiler: [Clang, GCC]
-        build_type: [Debug, Release]
+        # A call for the tests:run-cloud label builds only Release, the build type of the Cloud tests.
+        build_type: ${{ fromJSON(inputs.cloud && '["Release"]' || '["Debug", "Release"]') }}
         architecture: [x86_64]
-        # The supported ClickHouse server versions. The build configurations above run with the newest
-        # release. Each other version runs with one build configuration only, so that the server
-        # version does not multiply the build matrix.
-        clickhouse_version: ['26.11-alpine']
-        include:
-          - os: ubuntu-22.04
-            odbc_provider: UnixODBC
-            compiler: Clang
-            build_type: Debug
-            architecture: x86_64
-            clickhouse_version: '26.10-alpine'
-          - os: ubuntu-22.04
-            odbc_provider: UnixODBC
-            compiler: Clang
-            build_type: Debug
-            architecture: x86_64
-            clickhouse_version: '26.9-alpine'
-          - os: ubuntu-22.04
-            odbc_provider: UnixODBC
-            compiler: Clang
-            build_type: Debug
-            architecture: x86_64
-            clickhouse_version: '26.8-alpine'  # LTS
-          - os: ubuntu-22.04
-            odbc_provider: UnixODBC
-            compiler: Clang
-            build_type: Debug
-            architecture: x86_64
-            clickhouse_version: '26.3-alpine'  # LTS
-          - os: ubuntu-22.04
-            odbc_provider: UnixODBC
-            compiler: Clang
-            build_type: Debug
-            architecture: x86_64
-            clickhouse_version: 'head-alpine'  # nightly build of master
+        # The ClickHouse server versions (.github/clickhouse-versions.json): the build configurations
+        # above run with the newest supported release; the default version, the other supported
+        # releases and `head` each run one build configuration (the `versions` job).
+        clickhouse_version: ${{ fromJSON(needs.versions.outputs.main) }}
+        include: ${{ fromJSON(needs.versions.outputs.include) }}
         # exclude:
         #   - os: ubuntu-18.04
         #     compiler: Clang
@@ -143,7 +146,10 @@ jobs:
       timeout-minutes: 15
       if: ${{ matrix.compiler == 'GCC' }}
       # GCC 12 is the oldest GCC with adequate C++23 support; Ubuntu 22.04 defaults to GCC 11.
-      run: sudo apt install -y gcc-12 g++-12 gdb
+      # The runner image already has GCC 12. `--no-upgrade` keeps that version: an upgrade downloads
+      # all of GCC 12 (about 70 MB), and a slow mirror cannot deliver it within the timeout.
+      # `--no-install-recommends` skips libc6-dbg, which gdb recommends and which can upgrade libc6.
+      run: sudo apt install -y --no-upgrade --no-install-recommends gcc-12 g++-12 gdb
 
     - name: Install dependencies - Cleanup
       timeout-minutes: 15
@@ -178,6 +184,9 @@ jobs:
         fi
 
     - name: Configure
+      # The tag gives the version suffix of a BETA, and must match the version (cmake/version.cmake).
+      env:
+        CH_ODBC_RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
       run: |
         dsn_list=(
           "ClickHouse DSN (ANSI)"
@@ -203,7 +212,8 @@ jobs:
           -DODBC_PROVIDER=${{ matrix.odbc_provider }} \
           -DTEST_DSN_LIST="$dsn_string" \
           -DBUILD_TESTING=YES \
-          -DCH_ODBC_TEST_TLS=ON
+          -DCH_ODBC_TEST_TLS=ON \
+          -DCH_ODBC_RELEASE_TAG="$CH_ODBC_RELEASE_TAG"
 
 
     - name: Build
@@ -402,10 +412,14 @@ jobs:
         ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst.ini
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
       run: |
-        if [[ "${{ matrix.odbc_provider }}" == "iODBC" ]]; then
-          export GTEST_FILTER="-PerformanceTest.*"
-        fi
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
+
+    - name: Sign the JWTs for the Cloud tests
+      id: jwt
+      if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && env.JWT_TESTS_ENABLED == 'true' }}
+      env:
+        CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY }}
+      run: bash ../source/test/cloud-jwt/ci-sign.sh
 
     - name: Test - Run C++ integration tests in the Cloud
       timeout-minutes: 30
@@ -416,7 +430,9 @@ jobs:
         ODBCSYSINI: ""  # Must be set for `ODBCINSTINI` and `ODBCINI` to work
         ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst.ini
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
-        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:PerformanceTest*:DateTime*:ScalarFunctionsTest.CONVERT
+        GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT
+        CLICKHOUSE_ODBC_TEST_JWT: ${{ steps.jwt.outputs.token }}
+        CLICKHOUSE_ODBC_TEST_JWT_EXPIRED: ${{ steps.jwt.outputs.expired_token }}
       run: |
         bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
           "ClickHouse AWS ANSI ZSTD" "ClickHouse AWS Unicode ZSTD"

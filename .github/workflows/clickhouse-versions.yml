@@ -1,0 +1,84 @@
+name: ClickHouse versions
+
+# The ClickHouse server versions of the test jobs, from .github/clickhouse-versions.json:
+#   default    the version that test/docker-compose.yml starts when CLICKHOUSE_VERSION is not set.
+#   supported  the supported releases (SECURITY.md of ClickHouse).
+# A caller names the version that runs all of its build configurations (`main`), and the matrix
+# entries that each other version runs (`extra_jobs`), so that the server version does not
+# multiply the build matrix. The other versions are the default version, then the supported
+# versions, oldest first, then `extra_tags`.
+
+on:
+  workflow_call:
+    inputs:
+      main:
+        description: "The version that runs every build configuration: `default`, or `newest` (the newest supported version)"
+        type: string
+        required: true
+      extra_jobs:
+        description: "JSON array of the matrix entries that each other version runs"
+        type: string
+        required: true
+      extra_tags:
+        description: "JSON array of more image tags that run extra_jobs, for example [\"head-alpine\"]"
+        type: string
+        default: "[]"
+    outputs:
+      main:
+        description: "JSON array with the image tag of the main version"
+        value: ${{ jobs.versions.outputs.main }}
+      include:
+        description: "JSON array of matrix include entries: extra_jobs for each other version"
+        value: ${{ jobs.versions.outputs.include }}
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    outputs:
+      main: ${{ steps.versions.outputs.main }}
+      include: ${{ steps.versions.outputs.include }}
+    steps:
+    - name: Clone the version files
+      uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        sparse-checkout: |
+          .github/clickhouse-versions.json
+          test/docker-compose.yml
+        sparse-checkout-cone-mode: false
+
+    - name: Read the server versions
+      id: versions
+      shell: bash
+      env:
+        MAIN: ${{ inputs.main }}
+        EXTRA_JOBS: ${{ inputs.extra_jobs }}
+        EXTRA_TAGS: ${{ inputs.extra_tags }}
+      run: |
+        set -euo pipefail
+        file=.github/clickhouse-versions.json
+        default=$(jq -er '.default' "$file")
+        compose=$(sed -nE 's/.*\$\{CLICKHOUSE_VERSION-([^}]+)\}.*/\1/p' test/docker-compose.yml)
+        if [[ "$compose" != "$default-alpine" ]]; then
+          echo "::error file=test/docker-compose.yml::The default image tag is '$compose', but $file has the default version $default"
+          exit 1
+        fi
+        jq -ec --arg main "$MAIN" --argjson jobs "$EXTRA_JOBS" --argjson tags "$EXTRA_TAGS" '
+          def version: test("^[0-9]+\\.[0-9]+$");
+          if (.default | type == "string" and version) and (.supported | type == "array" and length > 0 and all(version))
+          then . else error("default must be a version, supported a non-empty list of versions (YY.M)") end
+          | (.supported | sort_by(split(".") | map(tonumber))) as $supported
+          | (if $main == "default" then .default
+             elif $main == "newest" then $supported[-1]
+             else error("main must be default or newest") end) as $main_version
+          | [.default] + $supported
+          | reduce .[] as $v ([]; if any(.[]; . == $v) or $v == $main_version then . else . + [$v] end)
+          | map(. + "-alpine") + $tags
+          | {main: [$main_version + "-alpine"], include: [.[] as $tag | $jobs[] + {clickhouse_version: $tag}]}
+        ' "$file" > "$RUNNER_TEMP/versions.json"
+        jq . "$RUNNER_TEMP/versions.json"
+        echo "main=$(jq -c .main "$RUNNER_TEMP/versions.json")" >> "$GITHUB_OUTPUT"
+        echo "include=$(jq -c .include "$RUNNER_TEMP/versions.json")" >> "$GITHUB_OUTPUT"
