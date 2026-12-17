@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <cctype>
+#include <map>
 #include <optional>
 #include <ostream>
 #include <stdexcept>
@@ -295,6 +296,33 @@ TEST(TypeInfoCatalog, DecimalAliases) {
     }
     EXPECT_FALSE(typeInfoFor("Decimal").hidden);
     EXPECT_EQ(typeInfoFor("Decimal").create_params, "precision,scale");
+}
+
+// SQLGetTypeInfo orders the types of the same DATA_TYPE by type_order, and applications such as Power BI use the
+// first one. Ties would leave the order to the server, which does not keep it.
+TEST(TypeInfoCatalog, TypeOrderWithinDataType) {
+    std::map<SQLSMALLINT, std::map<int16_t, std::string>> by_data_type;
+    for (const auto & type_info : TypeInfoCatalog::Types) {
+        if (type_info.hidden)
+            continue;
+        const auto [it, inserted] = by_data_type[type_info.data_type].emplace(type_info.type_order, type_info.type_name);
+        EXPECT_TRUE(inserted) << type_info.type_name << " has the same type_order as " << it->second;
+    }
+
+    const std::vector<std::pair<SQLSMALLINT, std::vector<std::string>>> expected = {
+        {SQL_TINYINT,        {"Int8", "UInt8"}},
+        {SQL_SMALLINT,       {"Int16", "UInt16"}},
+        {SQL_BIGINT,         {"Int64", "UInt32", "UInt64"}},
+        {SQL_VARCHAR,        {"String", "FixedString", "Array"}},
+        {SQL_TYPE_DATE,      {"Date", "Date32"}},
+        {SQL_TYPE_TIMESTAMP, {"DateTime", "DateTime64"}},
+    };
+    for (const auto & [data_type, type_names] : expected) {
+        std::vector<std::string> actual;
+        for (const auto & [order, type_name] : by_data_type[data_type])
+            actual.push_back(type_name);
+        EXPECT_EQ(actual, type_names) << "DATA_TYPE " << data_type;
+    }
 }
 
 TEST(TypeInfoCatalog, EveryTypeIdHasItsEntry) {

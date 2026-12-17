@@ -84,6 +84,11 @@ struct TypeInfo {
     int32_t octet_length; // max binary size of value in memory.
     bool hidden{false}; // hide it from SQLGetTypeInfo
 
+    // The position of the type among the types of the same data_type in SQLGetTypeInfo, lowest first.
+    // ODBC orders SQLGetTypeInfo by DATA_TYPE and then by how closely the type maps to it, and applications
+    // such as Power BI use the first type of each DATA_TYPE. Types of the same data_type must have different values.
+    int16_t type_order{0};
+
     static constexpr auto string_max_size = 0xFFFFFF;
 
     inline bool isIntegerType() const noexcept {
@@ -163,19 +168,19 @@ public:
         {.type_id=Int8, .type_name="Int8", .data_type=SQL_TINYINT, .column_size=1 + 3, // one char for sign
             .unsigned_attribute=Signed, .num_prec_radix=10, .octet_length=1},
         {.type_id=UInt8, .type_name="UInt8", .data_type=SQL_TINYINT, .column_size=3,
-            .unsigned_attribute=Unsigned, .num_prec_radix=10, .octet_length=1},
+            .unsigned_attribute=Unsigned, .num_prec_radix=10, .octet_length=1, .type_order=1},
         {.type_id=Int16, .type_name="Int16", .data_type=SQL_SMALLINT, .column_size=1 + 5,
             .unsigned_attribute=Signed, .num_prec_radix=10, .octet_length=2},
         {.type_id=UInt16, .type_name="UInt16", .data_type=SQL_SMALLINT, .column_size=5,
-            .unsigned_attribute=Unsigned, .num_prec_radix=10,.octet_length=2},
+            .unsigned_attribute=Unsigned, .num_prec_radix=10,.octet_length=2, .type_order=1},
         {.type_id=Int32, .type_name="Int32", .data_type=SQL_INTEGER, .column_size=1 + 10,
             .unsigned_attribute=Signed, .num_prec_radix=10, .octet_length=4},
         {.type_id=UInt32, .type_name="UInt32", .data_type=SQL_BIGINT , .column_size=10,
-            .unsigned_attribute=Unsigned, .num_prec_radix=10, .octet_length=4},
+            .unsigned_attribute=Unsigned, .num_prec_radix=10, .octet_length=4, .type_order=1},
         {.type_id=Int64, .type_name="Int64", .data_type=SQL_BIGINT, .column_size=1 + 19,
             .unsigned_attribute=Signed, .num_prec_radix=10,.octet_length=8},
         {.type_id=UInt64, .type_name="UInt64", .data_type=SQL_BIGINT, .column_size=20,
-            .unsigned_attribute=Unsigned, .num_prec_radix=10, .octet_length=8},
+            .unsigned_attribute=Unsigned, .num_prec_radix=10, .octet_length=8, .type_order=2},
         {.type_id=Float32, .type_name="Float32", .data_type=SQL_REAL, .column_size=24,
             .unsigned_attribute=Signed, .num_prec_radix=2, .octet_length=4},
         {.type_id=Float64, .type_name="Float64", .data_type=SQL_DOUBLE, .column_size=53,
@@ -192,23 +197,23 @@ public:
         {.type_id=String, .type_name="String", .data_type=SQL_VARCHAR, .column_size=string_max_size,
             .literal_wrapper="'", .octet_length=string_max_size},
         {.type_id=FixedString, .type_name="FixedString", .data_type=SQL_VARCHAR, .column_size=string_max_size,
-            .literal_wrapper="'", .create_params="length", .octet_length=string_max_size},
+            .literal_wrapper="'", .create_params="length", .octet_length=string_max_size, .type_order=1},
         {.type_id=Date, .type_name="Date", .data_type=SQL_TYPE_DATE, .column_size=10,
             .sql_data_type=SQL_DATE, .sql_datetime_sub=SQL_CODE_DATE, .octet_length=6},
         {.type_id=Date32, .type_name="Date32", .data_type=SQL_TYPE_DATE, .column_size=10,
-            .sql_data_type=SQL_DATE, .sql_datetime_sub=SQL_CODE_DATE, .octet_length=6},
+            .sql_data_type=SQL_DATE, .sql_datetime_sub=SQL_CODE_DATE, .octet_length=6, .type_order=1},
         {.type_id=Time, .type_name="Time", .data_type=SQL_TYPE_TIME, .column_size=8,
             .sql_data_type=SQL_DATE, .sql_datetime_sub=SQL_CODE_TIME, .octet_length=6},
         {.type_id=DateTime64, .type_name="DateTime64", .data_type=SQL_TYPE_TIMESTAMP, .column_size=29,
              .create_params="scale", .minimum_scale=0, .maximum_scale=9,
-             .sql_data_type=SQL_DATE, .sql_datetime_sub=SQL_CODE_TIMESTAMP, .octet_length=16},
+             .sql_data_type=SQL_DATE, .sql_datetime_sub=SQL_CODE_TIMESTAMP, .octet_length=16, .type_order=1},
         {.type_id=DateTime, .type_name="DateTime", .data_type=SQL_TYPE_TIMESTAMP, .column_size=19,
             .sql_data_type=SQL_DATE, .sql_datetime_sub=SQL_CODE_TIMESTAMP, .octet_length=16},
 
         {.type_id=UUID, .type_name="UUID", .data_type=SQL_GUID, .column_size=8 + 1 + 4 + 1 + 4 + 1 + 4 + 1 + 12,
             .octet_length=sizeof(SQLGUID)},
         {.type_id=Array, .type_name="Array", .data_type=SQL_VARCHAR, .column_size=string_max_size,
-            .octet_length=string_max_size},
+            .octet_length=string_max_size, .type_order=2},
     }};
 
     // To avoid repetition in the table above,
