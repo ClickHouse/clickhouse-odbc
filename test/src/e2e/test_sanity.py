@@ -106,4 +106,6 @@ class TestSanity:
         result = conn.query("SELECT version()")
         query_version, = list(result[0])
 
-        assert param_version == query_version
+        # The ODBC form ##.##.#### of the first three numbers of the version, then the version itself.
+        major, minor, release = (int(part) for part in query_version.split(".")[:3])
+        assert param_version == f"{major:02}.{minor:02}.{release:04} {query_version}"

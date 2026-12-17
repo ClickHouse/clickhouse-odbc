@@ -146,3 +146,25 @@ TEST(LoggableValue, KeepsOtherValues) {
     ASSERT_EQ(loggableValue("Database", "default"), "default");
     ASSERT_EQ(loggableValue("UID", "user"), "user");
 }
+
+TEST(OdbcVersion, DriverVersion) {
+    ASSERT_EQ(toOdbcDriverVersion(1, 7, 0, "1.7.0"), "01.07.0000");
+    ASSERT_EQ(toOdbcDriverVersion(1, 5, 5, "1.5.5"), "01.05.0005");
+    ASSERT_EQ(toOdbcDriverVersion(12, 34, 5678, "12.34.5678"), "12.34.5678");
+    // The form has numbers only, so a version with more follows it.
+    ASSERT_EQ(toOdbcDriverVersion(1, 7, 0, "1.7.0-beta.1"), "01.07.0000 1.7.0-beta.1");
+    ASSERT_EQ(toOdbcDriverVersion(1, 5, 5, "1.5.5.20260810"), "01.05.0005 1.5.5.20260810");
+}
+
+TEST(OdbcVersion, DbmsVersion) {
+    ASSERT_EQ(toOdbcDbmsVersion("26.11.7.10"), "26.11.0007 26.11.7.10");
+    ASSERT_EQ(toOdbcDbmsVersion("26.11.16.15"), "26.11.0016 26.11.16.15");
+    ASSERT_EQ(toOdbcDbmsVersion("25.6.1.3206"), "25.06.0001 25.6.1.3206");
+    ASSERT_EQ(toOdbcDbmsVersion("24.3.12.76.altinitystable"), "24.03.0012 24.3.12.76.altinitystable");
+    ASSERT_EQ(toOdbcDbmsVersion("24.3.12-lts"), "24.03.0012 24.3.12-lts");
+    // A number that is missing, or a part that does not start with a digit, is 0.
+    ASSERT_EQ(toOdbcDbmsVersion("24.8"), "24.08.0000 24.8");
+    ASSERT_EQ(toOdbcDbmsVersion("24"), "24.00.0000 24");
+    ASSERT_EQ(toOdbcDbmsVersion("24.x.1"), "24.00.0001 24.x.1");
+    ASSERT_EQ(toOdbcDbmsVersion(""), "00.00.0000 ");
+}

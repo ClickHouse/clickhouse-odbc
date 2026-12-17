@@ -1667,32 +1667,36 @@ SQLRETURN getServerVersion(
         return SQL_SUCCESS;
     });
 
+    std::string server_version;
+
     if (SQL_SUCCEEDED(res))
     {
         res = impl::Fetch(stmt);
 
         if (SQL_SUCCEEDED(res))
         {
+            // The version is short, for example "26.11.7.10".
+            char version[256] = {};
             SQLLEN indicator = 0;
 
-            //  Binds `buffer_ptr` and other parameters directly to the result of the query
             res = impl::GetData(
                 stmt,
                 1,
-                getCTypeFor<SQLTCHAR*>(),
-                buffer_ptr,
-                buffer_len,
+                SQL_C_CHAR,
+                version,
+                sizeof(version),
                 &indicator
             );
-
-            if (string_length_ptr)
-                *string_length_ptr = indicator;
 
             if (indicator < 0)
             {
                 // The server returned NULL or something very unexpected happened
                 stmt->fillDiag(SQL_ERROR, "HY000", "Unexpected server version", 1);
                 res = SQL_ERROR;
+            }
+            else
+            {
+                server_version = version;
             }
         }
     }
@@ -1703,7 +1707,13 @@ SQLRETURN getServerVersion(
     copyDiagnosticsRecords(*stmt, *dbc);
     dbc->setReturnCode(res);
     impl::freeHandle(stmt);
-    return res;
+
+    if (!SQL_SUCCEEDED(res))
+        return res;
+
+    // SQL_DBMS_VER is the version in the form ##.##.####, then the ClickHouse version.
+    const auto fill_res = fillOutputString<PTChar>(toOdbcDbmsVersion(server_version), buffer_ptr, buffer_len, string_length_ptr, true);
+    return (res == SQL_SUCCESS ? fill_res : res);
 }
 
 } // namespace impl

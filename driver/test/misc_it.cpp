@@ -6,9 +6,40 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <string>
+
 class MiscellaneousTest
     : public ClientTestBase
 {
+protected:
+    // SQL_DBMS_VER as the ODBC specification gives it: the form ##.##.#### of the first three numbers of the ClickHouse
+    // version, then the version itself.
+    std::basic_string<PTChar> expectedDatabaseVersion() {
+        return fromUTF8<PTChar>(*singleStringQuery(
+            "SELECT concat(leftPad(v[1], 2, '0'), '.', leftPad(v[2], 2, '0'), '.', leftPad(v[3], 4, '0'), ' ', version()) "
+            "FROM (SELECT splitByChar('.', version()) AS v)"));
+    }
+
+    // True when the driver uses the character type of the application. Otherwise the Driver Manager converts the
+    // SQLGetInfo strings between them, and truncates them in its own way.
+    bool driverUsesTheCharTypeOfTheApplication() {
+        std::basic_string<PTChar> driver_name(64, '\0');
+        SQLSMALLINT driver_name_len = 0;
+        ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(
+            hdbc,
+            SQL_DRIVER_NAME,
+            driver_name.data(),
+            static_cast<SQLSMALLINT>(driver_name.size() * sizeof(PTChar)),
+            &driver_name_len));
+        auto name = toUTF8(driver_name.c_str());
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+        const bool unicode_driver = (name.find("clickhouseodbcw") != std::string::npos);
+        const bool unicode_application = (sizeof(PTChar) > sizeof(char));
+        return unicode_driver == unicode_application;
+    }
 };
 
 TEST_F(MiscellaneousTest, GetDatabaseVersion) {
@@ -24,8 +55,56 @@ TEST_F(MiscellaneousTest, GetDatabaseVersion) {
     ASSERT_GE(param_version_len, 0);
     param_version.resize(param_version_len / sizeof(PTChar));
 
-    auto query_version = fromUTF8<PTChar>(*singleStringQuery("SELECT version()"));
-    ASSERT_EQ(param_version, query_version);
+    ASSERT_EQ(param_version, expectedDatabaseVersion());
+}
+
+TEST_F(MiscellaneousTest, GetDatabaseVersionTruncated) {
+    if (!driverUsesTheCharTypeOfTheApplication())
+        GTEST_SKIP() << "the Driver Manager converts and truncates the value between the ANSI and the Unicode character types";
+
+    const auto expected_version = expectedDatabaseVersion();
+
+    // With no buffer, the length of the whole value.
+    SQLSMALLINT full_length = 0;
+    ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(hdbc, SQL_DBMS_VER, nullptr, 0, &full_length));
+    ASSERT_GT(full_length, 0);
+
+    // The value is truncated to the buffer length minus the null-termination character, and is null-terminated.
+    // The length is still the length of the whole value.
+    std::basic_string<PTChar> param_version(5, 'x');
+    SQLSMALLINT param_version_len = 0;
+    ASSERT_EQ(SQLGetInfo(
+        hdbc,
+        SQL_DBMS_VER,
+        param_version.data(),
+        param_version.size() * sizeof(PTChar),
+        &param_version_len), SQL_SUCCESS_WITH_INFO);
+    EXPECT_THAT(extract_diagnostics(hdbc, SQL_HANDLE_DBC), ::testing::HasSubstr("[01004]"));
+    EXPECT_EQ(param_version_len, full_length);
+    EXPECT_EQ(param_version, expected_version.substr(0, 4) + PTChar{});
+}
+
+TEST_F(MiscellaneousTest, GetDriverVersion) {
+    std::basic_string<PTChar> param_version(256, '\0');
+    SQLSMALLINT param_version_len = 0;
+    ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(
+        hdbc,
+        SQL_DRIVER_VER,
+        param_version.data(),
+        param_version.size(),
+        &param_version_len));
+    ASSERT_GE(param_version_len, 0);
+    param_version.resize(param_version_len / sizeof(PTChar));
+
+    // The form ##.##.#### of the driver version. A version with more than the three numbers, for example the BETA
+    // 1.7.0-beta.1, follows it after a space.
+    char odbc_form[32] = {};
+    std::snprintf(odbc_form, sizeof(odbc_form), "%02d.%02d.%04d", VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH);
+    const std::string numbers_only
+        = std::to_string(VERSION_MAJOR) + "." + std::to_string(VERSION_MINOR) + "." + std::to_string(VERSION_PATCH);
+    const std::string expected_version
+        = (numbers_only == VERSION_STRING ? std::string(odbc_form) : std::string(odbc_form) + " " + VERSION_STRING);
+    ASSERT_EQ(param_version, fromUTF8<PTChar>(expected_version));
 }
 
 TEST_F(MiscellaneousTest, RowArraySizeAttribute) {

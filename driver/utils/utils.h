@@ -19,6 +19,7 @@
 #endif
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <deque>
 #include <functional>
@@ -237,6 +238,41 @@ inline std::string maskUrlPassword(const std::string & url) {
         return url;
 
     return url.substr(0, colon + 1) + "******" + url.substr(at);
+}
+
+// The form ##.##.#### that SQLGetInfo uses for SQL_DRIVER_VER and SQL_DBMS_VER: two digits for the major version,
+// two digits for the minor version and four digits for the release version, with leading zeros.
+inline std::string toOdbcVersionForm(unsigned int major, unsigned int minor, unsigned int release) {
+    std::ostringstream out;
+    out << std::setfill('0') << std::setw(2) << major << '.' << std::setw(2) << minor << '.' << std::setw(4) << release;
+    return out.str();
+}
+
+// The SQL_DRIVER_VER value, for example "01.07.0000" for the version 1.7.0. The form has numbers only, so a version
+// with more than its three numbers, for example the BETA "1.7.0-beta.1", follows the form after a space.
+inline std::string toOdbcDriverVersion(unsigned int major, unsigned int minor, unsigned int patch, const std::string & version) {
+    auto result = toOdbcVersionForm(major, minor, patch);
+    if (version != std::to_string(major) + '.' + std::to_string(minor) + '.' + std::to_string(patch))
+        result += ' ' + version;
+    return result;
+}
+
+// The SQL_DBMS_VER value for a ClickHouse version, for example "26.11.0007 26.11.7.10" for "26.11.7.10": the form of
+// the first three numbers of the version, then the version itself. A number that is missing, or a part that does not
+// start with a number, is 0.
+inline std::string toOdbcDbmsVersion(const std::string & server_version) {
+    unsigned int numbers[3] = {0, 0, 0};
+    std::string_view rest = server_version;
+    for (auto & number : numbers) {
+        const auto dot = rest.find('.');
+        const auto part = rest.substr(0, dot);
+        if (std::from_chars(part.data(), part.data() + part.size(), number).ec != std::errc{})
+            number = 0;
+        if (dot == std::string_view::npos)
+            break;
+        rest.remove_prefix(dot + 1);
+    }
+    return toOdbcVersionForm(numbers[0], numbers[1], numbers[2]) + ' ' + server_version;
 }
 
 #define CASE_FALLTHROUGH(NAME) \

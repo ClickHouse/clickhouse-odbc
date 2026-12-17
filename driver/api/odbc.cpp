@@ -133,7 +133,7 @@ SQLRETURN SQL_API EXPORTED_FUNCTION_MAYBE_W(SQLGetInfo)(
             case NAME:           \
                 return fillOutputString<PTChar>(VALUE, out_value, out_value_max_length, out_value_length, true);
 
-            CASE_STRING(SQL_DRIVER_VER, VERSION_STRING)
+            CASE_STRING(SQL_DRIVER_VER, toOdbcDriverVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, VERSION_STRING))
             CASE_STRING(SQL_DRIVER_ODBC_VER, "03.80")
             CASE_STRING(SQL_DM_VER, "03.80.0000.0000")
             CASE_STRING(SQL_DRIVER_NAME, DRIVER_FILE_NAME)
