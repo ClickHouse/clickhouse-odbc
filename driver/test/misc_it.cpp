@@ -65,14 +65,29 @@ TEST_F(MiscellaneousTest, GetDatabaseVersion) {
 
 TEST_F(MiscellaneousTest, GetDatabaseVersionTruncated) {
     if (!driverUsesTheCharTypeOfTheApplication())
-        GTEST_SKIP() << "the Driver Manager converts and truncates the value between the ANSI and the Unicode character types";
+        GTEST_SKIP() << "the Driver Manager converts the value between the ANSI and the Unicode character types, and "
+                        "unixODBC before 2.3.15 writes past a short buffer there";
 
     const auto expected_version = expectedDatabaseVersion();
 
-    // With no buffer, the length of the whole value, in bytes.
+    // The length of the whole value, in bytes. For an ANSI application, the Windows Driver Manager can give the length
+    // in UTF-16 when the buffer is NULL or too small (expectTruncatedLength in connection_attributes_it.cpp). The value
+    // is ASCII.
+    const auto expected_length = static_cast<SQLSMALLINT>(expected_version.size() * sizeof(PTChar));
+    const auto expectWholeLength = [&](SQLSMALLINT length) {
+#if defined(_win_) && !defined(UNICODE)
+        const auto utf16_length = static_cast<SQLSMALLINT>(expected_version.size() * sizeof(char16_t));
+        EXPECT_TRUE(length == expected_length || length == utf16_length)
+            << "length: " << length << ", expected: " << expected_length << " or " << utf16_length;
+#else
+        EXPECT_EQ(length, expected_length);
+#endif
+    };
+
+    // With no buffer, the length of the whole value.
     SQLSMALLINT full_length = 0;
     ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(hdbc, SQL_DBMS_VER, nullptr, 0, &full_length));
-    ASSERT_EQ(full_length, static_cast<SQLSMALLINT>(expected_version.size() * sizeof(PTChar)));
+    expectWholeLength(full_length);
 
     // The value is truncated to the buffer length minus the null-termination character, and is null-terminated.
     // The length is still the length of the whole value. The buffer has room for the 10 characters of the form and
@@ -86,7 +101,7 @@ TEST_F(MiscellaneousTest, GetDatabaseVersionTruncated) {
         param_version.size() * sizeof(PTChar),
         &param_version_len), SQL_SUCCESS_WITH_INFO);
     EXPECT_THAT(extract_diagnostics(hdbc, SQL_HANDLE_DBC), ::testing::HasSubstr("[01004]"));
-    EXPECT_EQ(param_version_len, full_length);
+    expectWholeLength(param_version_len);
     EXPECT_EQ(param_version, expected_version.substr(0, 11) + PTChar{});
 }
 
