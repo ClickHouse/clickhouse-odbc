@@ -418,11 +418,11 @@ TEST_F(TypeInfoTest, SQLGetTypeInfoOrder)
         {"String",      SQL_VARCHAR},
         {"FixedString", SQL_VARCHAR},
         {"Array",       SQL_VARCHAR},
-        {"Date",        SQL_TYPE_DATE},
         {"Date32",      SQL_TYPE_DATE},
+        {"Date",        SQL_TYPE_DATE},
         {"Time",        SQL_TYPE_TIME},
-        {"DateTime",    SQL_TYPE_TIMESTAMP},
         {"DateTime64",  SQL_TYPE_TIMESTAMP},
+        {"DateTime",    SQL_TYPE_TIMESTAMP},
     };
     // clang-format on
 

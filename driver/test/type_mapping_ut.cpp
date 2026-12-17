@@ -314,8 +314,8 @@ TEST(TypeInfoCatalog, TypeOrderWithinDataType) {
         {SQL_SMALLINT,       {"Int16", "UInt16"}},
         {SQL_BIGINT,         {"Int64", "UInt32", "UInt64"}},
         {SQL_VARCHAR,        {"String", "FixedString", "Array"}},
-        {SQL_TYPE_DATE,      {"Date", "Date32"}},
-        {SQL_TYPE_TIMESTAMP, {"DateTime", "DateTime64"}},
+        {SQL_TYPE_DATE,      {"Date32", "Date"}},
+        {SQL_TYPE_TIMESTAMP, {"DateTime64", "DateTime"}},
     };
     for (const auto & [data_type, type_names] : expected) {
         std::vector<std::string> actual;
