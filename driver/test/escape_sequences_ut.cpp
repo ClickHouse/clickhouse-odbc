@@ -323,3 +323,89 @@ TEST(EscapeSequencesCase, BIT_LENGTH) {
     ASSERT_EQ(replaceEscapeSequences("{fn BIT_LENGTH('Hello World!')}"), "(length('Hello World!') * 8)");
 }
 
+TEST(EscapeSequencesCase, OperatorsWithoutSpaces) {
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(1+2)}"), "SELECT abs(1+2)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(-1-2)}"), "SELECT abs(-1-2)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ROUND(10, 2*1)}"), "SELECT round(10, 2*1)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn LENGTH('a'||'b')}"), "SELECT lengthUTF8('a'||'b')");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT(1+2, SQL_BIGINT)}"), "SELECT CAST(1+2 AS Int64)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn SPACE(1+1)}"), "SELECT repeat(' ', 1+1)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn TIMESTAMPADD(SQL_TSI_DAY, 1+1, {d '2020-01-01'})}"),
+        "SELECT addDays( toDate32('2020-01-01'),  1+1)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {d '2020-01-01'}, {fn ABS(1+2)}"), "SELECT toDate32('2020-01-01'), abs(1+2)");
+}
+
+TEST(EscapeSequencesCase, ArraysInArguments) {
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT([1,2][2], SQL_INTEGER)}"), "SELECT CAST([1,2][2] AS Int32)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT([1, 2][2], SQL_INTEGER)}"), "SELECT CAST([1, 2][2] AS Int32)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT([[1, 2], [3]][1][2], SQL_INTEGER)}"),
+        "SELECT CAST([[1, 2], [3]][1][2] AS Int32)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn LOCATE('b', ['a', 'b'][2])}"),
+        "SELECT position( ['a', 'b'][2],'b',accurateCast(1,'UInt64'))");
+}
+
+TEST(EscapeSequencesCase, SpacesInEscapeSequences) {
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(1\v)}"), "SELECT abs(1\v)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn\tABS(1\r\n)}"), "SELECT abs(1\r\n)");
+}
+
+TEST(EscapeSequencesCase, QuotedTextInArguments) {
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn LENGTH($$a)b$$)}"), "SELECT lengthUTF8($$a)b$$)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT($tag$a,b$tag$, SQL_VARCHAR)}"), "SELECT CAST($tag$a,b$tag$ AS String)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn LOCATE('b', $$a,b$$)}"), "SELECT position( $$a,b$$,'b',accurateCast(1,'UInt64'))");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(\"a)b\")}"), "SELECT abs(\"a)b\")");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT(\"a,b\", SQL_BIGINT)}"), "SELECT CAST(\"a,b\" AS Int64)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT(\"t\".\"a,b\", SQL_BIGINT)}"), "SELECT CAST(\"t\".\"a,b\" AS Int64)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(`café`)}"), "SELECT abs(`café`)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {d 'a''b'}"), "SELECT toDate32('a''b')");
+}
+
+TEST(EscapeSequencesCase, CommentsInEscapeSequences) {
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(1 /* ) */)}"), "SELECT abs(1 /* ) */)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT(1 /* , */, SQL_BIGINT)}"), "SELECT CAST(1 /* , */ AS Int64)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT(1 -- ,\n, SQL_BIGINT)}"), "SELECT CAST(1 -- ,\n AS Int64)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT(1, /* type */ SQL_BIGINT)}"), "SELECT CAST(1 AS Int64)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn /* function */ ABS(1)}"), "SELECT abs(1)");
+}
+
+TEST(EscapeSequencesCase, UnclosedQuotedTextInArguments) {
+    // The escape sequence fails, so the query is sent unchanged, also its other escape sequences.
+    for (const std::string query : {
+        "SELECT {fn ABS(1)}, {fn LENGTH('a)}",
+        "SELECT {fn ABS(1)}, {fn LENGTH(\"a)}",
+        "SELECT {fn ABS(1)}, {fn LENGTH(`a)}",
+        "SELECT {fn ABS(1)}, {fn LENGTH($$a)}",
+        "SELECT {fn ABS(1)}, {fn CONVERT($$a, SQL_VARCHAR)}",
+        "SELECT {fn ABS(1)}, {fn ABS(1 /* )}",
+        "SELECT {fn ABS(1)}, {p:$$}",
+        "SELECT {fn ABS(1)}, {p:Enum8($$a)}",
+        // A $tag$ that the escape sequence does not close: the server reads a heredoc when the query, also
+        // after the translation, has the closing tag
+        "SELECT {fn LENGTH($t$x)}{fn ABS(1)$t$)}",
+        "SELECT {fn ABS($t$x)}, $t$",
+        "SELECT {fn ABS({fn LENGTH($t$x)})}, $t$",
+        "SELECT {fn DIFFERENCE($t$, 'Rupert')}",
+        "SELECT {fn LENGTH($col$value)}",
+        "SELECT {fn ABS(a.$t$x)}",
+        "SELECT {fn ABS($t$x:1)}, $t$",
+        "SELECT {fn ABS(a.:1)}",
+    }) {
+        ASSERT_EQ(replaceEscapeSequences(query), query);
+    }
+}
+
+TEST(EscapeSequencesCase, BraceInQuotedTextOrComment) {
+    // A '{' that the lexer reads as a part of a comment, a quoted name or a heredoc makes the escape sequence
+    // end before the '}' that ends its text. The escape fails, so the query is sent unchanged.
+    for (const std::string query : {
+        "SELECT {fn ABS(x /* { */)} AS a, 2 AS b -- }",
+        "SELECT {fn CONCAT(x, \"{\")} AS a -- }\n, 2 AS b",
+        "SELECT {fn LENGTH($${$$)} AS a, 2 AS b -- }",
+        "SELECT {d '2020-01-01' /* { */} AS a, 2 AS b -- }",
+    }) {
+        ASSERT_EQ(replaceEscapeSequences(query), query);
+    }
+
+    // Only a comment follows the escape sequence in its text, so the escape is translated
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(x /* { */)} -- }\nFROM t"), "SELECT abs(x /* { */)\nFROM t");
+}

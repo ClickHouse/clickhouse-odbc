@@ -3,6 +3,7 @@
 #include "driver/utils/string_view.h"
 
 #include <deque>
+#include <memory>
 #include <vector>
 
 // Allow same declaration as in lexer.cpp
@@ -38,6 +39,8 @@ struct Token {
         RPARENT, //  )
         LCURLY,  //  {
         RCURLY,  //  }
+        LSQUARE, //  [
+        RSQUARE, //  ]
         COLON,   //  :
     };
 
@@ -57,9 +60,11 @@ struct Token {
     }
 };
 
+/// Reads the tokens of an escape sequence with the SQL lexer of ClickHouse.
 class Lexer {
 public:
     explicit Lexer(const StringView text);
+    ~Lexer();
 
     /// Returns next token from input stream.
     Token Consume();
@@ -83,17 +88,14 @@ public:
     bool GetEmitSpaces() { return emit_space_; }
 
 private:
-    /// Makes token of length len againts current position.
-    Token MakeToken(const Token::Type type, size_t len);
+    struct Source;
 
     /// Recoginze next token.
     Token NextToken();
 
 private:
-    const StringView text_;
-    /// Pointer to current char in the input string.
-    const char * cur_;
-    const char * end_;
+    /// The tokens of the ClickHouse lexer.
+    const std::unique_ptr<Source> source_;
     /// Recognized tokens.
     std::deque<Token> readed_;
     bool emit_space_;

@@ -146,16 +146,34 @@ std::optional<std::string> processIdentifierOrFunction(const StringView seq, Lex
 std::optional<std::string> processFunctionArgument(const StringView seq, Lexer & lex)
 {
     std::string result = "";
+    // A comma in an array literal does not end the argument.
+    size_t square_brackets = 0;
     lex.SetEmitSpaces(true);
     while (true) {
         const Token tok(lex.Peek());
         switch (tok.type) {
-            case (Token::RPARENT):
             case (Token::COMMA):
+                if (square_brackets > 0) {
+                    result += tok.literal.to_string();
+                    lex.Consume();
+                    break;
+                }
+                lex.SetEmitSpaces(false);
+                return result;
+            case (Token::RPARENT):
             case (Token::EOS):
             case (Token::INVALID):
                 lex.SetEmitSpaces(false);
                 return result;
+            case (Token::LSQUARE):
+            case (Token::RSQUARE):
+                if (tok.type == Token::LSQUARE)
+                    ++square_brackets;
+                else if (square_brackets > 0)
+                    --square_brackets;
+                result += tok.literal.to_string();
+                lex.Consume();
+                break;
             case (Token::LPARENT): {
                 auto processed = processParentheses(seq, lex);
                 if (!processed)
@@ -442,7 +460,7 @@ std::optional<std::string> processClickHouseQueryParameter(Token name, const Str
     std::string result = "{" + name.literal.to_string();
     while (lex.Peek().type != Token::RCURLY) {
         const Token tok = lex.Consume();
-        if (tok.type == Token::EOS) {
+        if (tok.type == Token::EOS || tok.type == Token::INVALID) {
             return std::nullopt;
         }
         result += tok.literal.to_string();
@@ -505,7 +523,7 @@ std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexe
                 // Positional query parameters, just like ODBC escape sequences, also wrapped in
                 // curly braces. However they always have a fixed `{name : type}` format, with colon
                 // after the parameter name, which does not happen with ODBC escape sequences.
-                if (lex.Peek().type == Token::COLON) {
+                if (tok.type != Token::INVALID && lex.Peek().type == Token::COLON) {
                     auto processed = processClickHouseQueryParameter(tok, seq, lex);
                     if (!processed)
                         return std::nullopt;
@@ -520,7 +538,12 @@ std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexe
 
 std::optional<std::string> processEscapeSequences(const StringView seq) {
     Lexer lex(seq);
-    return processEscapeSequencesImpl(seq, lex);
+    auto processed = processEscapeSequencesImpl(seq, lex);
+    // The escape sequence must end at the end of the text. Text after it means that the '}' that ends the
+    // text was not the end of the escape sequence, for example because a '{' is in a comment.
+    if (processed && lex.Peek().type != Token::EOS)
+        return std::nullopt;
+    return processed;
 }
 
 } // namespace
