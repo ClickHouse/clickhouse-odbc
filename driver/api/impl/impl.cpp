@@ -1675,28 +1675,40 @@ SQLRETURN getServerVersion(
 
         if (SQL_SUCCEEDED(res))
         {
-            // The version is short, for example "26.11.7.10".
-            char version[256] = {};
+            // GetData gives a value that does not fit the buffer in parts, with SQL_SUCCESS_WITH_INFO
+            // for each part but the last one.
+            char part[256] = {};
             SQLLEN indicator = 0;
 
-            res = impl::GetData(
-                stmt,
-                1,
-                SQL_C_CHAR,
-                version,
-                sizeof(version),
-                &indicator
-            );
+            while (true)
+            {
+                res = impl::GetData(
+                    stmt,
+                    1,
+                    SQL_C_CHAR,
+                    part,
+                    sizeof(part),
+                    &indicator
+                );
 
-            if (indicator < 0)
+                if (!SQL_SUCCEEDED(res) || indicator < 0)
+                    break;
+
+                server_version += part;
+
+                if (res == SQL_SUCCESS)
+                    break;
+            }
+
+            // After a part with SQL_SUCCESS_WITH_INFO for another reason than truncation, there is no more data.
+            if (res == SQL_NO_DATA && !server_version.empty())
+                res = SQL_SUCCESS;
+
+            if (SQL_SUCCEEDED(res) && indicator < 0)
             {
                 // The server returned NULL or something very unexpected happened
                 stmt->fillDiag(SQL_ERROR, "HY000", "Unexpected server version", 1);
                 res = SQL_ERROR;
-            }
-            else
-            {
-                server_version = version;
             }
         }
     }

@@ -820,3 +820,48 @@ TEST_F(NetworkingTest, RedirectSchemeChangeRejected)
     EXPECT_THROW_MESSAGE(fetch_sum(stmt), std::runtime_error,
         ("1:[HY000][1]Redirect to a different scheme is not allowed: " + target).c_str());
 }
+
+/**
+ * SQLGetInfo(SQL_DBMS_VER) gives the ODBC form and then the whole server version, also when the version is longer
+ * than the buffer that the driver reads it with.
+ */
+TEST_F(NetworkingTest, DbmsVersionKeepsALongServerVersion)
+{
+    const std::string server_version = "26.11.7." + std::string(300, 'a');
+
+    // ODBCDriver2: the two header rows (the column names and the types) of one column, then one row.
+    std::string body;
+    const auto append_uint32 = [&](uint32_t value) {
+        char bytes[4] = {};
+        memcpy(bytes, &value, sizeof(bytes));
+        body.append(bytes, sizeof(bytes));
+    };
+    const auto append_string = [&](const std::string & value) {
+        append_uint32(static_cast<uint32_t>(value.size()));
+        body += value;
+    };
+    append_uint32(2);
+    append_uint32(2);
+    append_string("name");
+    append_string("version()");
+    append_uint32(2);
+    append_string("type");
+    append_string("String");
+    append_string(server_version);
+
+    char chunk_size[20] = {};
+    const auto chunk_size_end = std::to_chars(chunk_size, chunk_size + sizeof(chunk_size), body.size(), 16).ptr;
+    const std::string response = HTTP_HEADER CRLF + std::string(chunk_size, chunk_size_end) + CRLF + body + CRLF ZERO_CHUNK;
+    setResponse(KeepAlive::KeepAlive, {response.begin(), response.end()});
+
+    std::basic_string<PTChar> dbms_version(1024, '\0');
+    SQLSMALLINT dbms_version_len = 0;
+    ASSERT_EQ(SQLGetInfo(
+        dbc,
+        SQL_DBMS_VER,
+        dbms_version.data(),
+        static_cast<SQLSMALLINT>(dbms_version.size() * sizeof(PTChar)),
+        &dbms_version_len), SQL_SUCCESS);
+    dbms_version.resize(dbms_version_len / sizeof(PTChar));
+    EXPECT_EQ(dbms_version, fromUTF8<PTChar>("26.11.0007 " + server_version));
+}

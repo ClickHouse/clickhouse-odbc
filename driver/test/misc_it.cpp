@@ -15,11 +15,16 @@ class MiscellaneousTest
     : public ClientTestBase
 {
 protected:
-    // SQL_DBMS_VER as the ODBC specification gives it: the form ##.##.#### of the first three numbers of the ClickHouse
-    // version, then the version itself.
+    // SQL_DBMS_VER as the ODBC specification gives it: the form ##.##.#### of the leading digits of the first three parts
+    // of the ClickHouse version, then the version itself. A number that does not fit its field is the largest number
+    // that fits, and a part that is missing is 0.
     std::basic_string<PTChar> expectedDatabaseVersion() {
+        const auto field = [](int part, int max, int width) {
+            const auto number = "toUInt256OrZero(extract(v[" + std::to_string(part) + "], '^[0-9]+'))";
+            return "leftPad(toString(least(" + number + ", " + std::to_string(max) + ")), " + std::to_string(width) + ", '0')";
+        };
         return fromUTF8<PTChar>(*singleStringQuery(
-            "SELECT concat(leftPad(v[1], 2, '0'), '.', leftPad(v[2], 2, '0'), '.', leftPad(v[3], 4, '0'), ' ', version()) "
+            "SELECT concat(" + field(1, 99, 2) + ", '.', " + field(2, 99, 2) + ", '.', " + field(3, 9999, 4) + ", ' ', version()) "
             "FROM (SELECT splitByChar('.', version()) AS v)"));
     }
 
