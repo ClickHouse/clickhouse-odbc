@@ -420,6 +420,22 @@ INSTANTIATE_TEST_SUITE_P(Markers, StatementParameterMarkersTest,
         { R"(SELECT \\@@p)", R"(SELECT \\@@p)", 0 },
     }));
 
+// The inline data of INSERT ... FORMAT <name> is not SQL: a ? or an @ in it is not a marker, and an
+// escape sequence in it is not translated. FORMAT Values, VALUES and SELECT are SQL.
+INSTANTIATE_TEST_SUITE_P(InsertFormatData, StatementParameterMarkersTest,
+    ::testing::ValuesIn(std::initializer_list<std::tuple<std::string, std::string, std::size_t>>{
+        { "INSERT INTO t FORMAT TSV\ntsv\tbob@t.example\n", "INSERT INTO t FORMAT TSV\ntsv\tbob@t.example\n", 0 },
+        { "INSERT INTO t FORMAT CSV\ncsv,bob@t.example\n", "INSERT INTO t FORMAT CSV\ncsv,bob@t.example\n", 0 },
+        { "INSERT INTO t FORMAT TSKV\nk=tskv\ts=bob@t.example\n", "INSERT INTO t FORMAT TSKV\nk=tskv\ts=bob@t.example\n", 0 },
+        { "INSERT INTO t FORMAT TSV\ntsv_q\twho?\n", "INSERT INTO t FORMAT TSV\ntsv_q\twho?\n", 0 },
+        { "INSERT INTO t FORMAT TSV\ntsv_lone_at\ta @ b\n", "INSERT INTO t FORMAT TSV\ntsv_lone_at\ta @ b\n", 0 },
+        { "INSERT INTO t (k, s) FORMAT TSV\n1\t{d '2020-01-01'}\n2\t{fn UCASE(x)}\n3\t{}\n",
+          "INSERT INTO t (k, s) FORMAT TSV\n1\t{d '2020-01-01'}\n2\t{fn UCASE(x)}\n3\t{}\n", 0 },
+        { "INSERT INTO t (k, s) VALUES (?, @p)", "INSERT INTO t (k, s) VALUES (" P1 ", {p:Nullable(Nothing)})", 2 },
+        { "INSERT INTO t FORMAT Values (?, {fn UCASE('x')})", "INSERT INTO t FORMAT Values (" P1 ", upperUTF8('x'))", 1 },
+        { "INSERT INTO t SELECT ?, 'a@b'", "INSERT INTO t SELECT " P1 ", 'a@b'", 1 },
+    }));
+
 #undef P1
 #undef P2
 

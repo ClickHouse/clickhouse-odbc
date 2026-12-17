@@ -2,6 +2,8 @@
 
 #include <gtest/gtest.h>
 
+#include <clocale>
+
 TEST(EscapeSequencesCase, ParseIdent1) {
     ASSERT_EQ(replaceEscapeSequences("SELECT SUM({fn CONVERT(abc, SQL_BIGINT)})"),
         "SELECT SUM(CAST(abc AS Int64))");
@@ -323,3 +325,87 @@ TEST(EscapeSequencesCase, BIT_LENGTH) {
     ASSERT_EQ(replaceEscapeSequences("{fn BIT_LENGTH('Hello World!')}"), "(length('Hello World!') * 8)");
 }
 
+TEST(EscapeSequencesCase, InsertFormatInlineData) {
+    // The data after FORMAT <name> is not SQL, so it is sent as it is.
+    ASSERT_EQ(replaceEscapeSequences("INSERT INTO t FORMAT TSV\n1\t{d '2020-01-01'}\n"), "INSERT INTO t FORMAT TSV\n1\t{d '2020-01-01'}\n");
+    ASSERT_EQ(replaceEscapeSequences("INSERT INTO t FORMAT TSV\n2\t{fn UCASE(x)}\n"), "INSERT INTO t FORMAT TSV\n2\t{fn UCASE(x)}\n");
+    ASSERT_EQ(replaceEscapeSequences("INSERT INTO t FORMAT TSV\n3\t{}\n"), "INSERT INTO t FORMAT TSV\n3\t{}\n");
+    ASSERT_EQ(replaceEscapeSequences("INSERT INTO t FORMAT CSV\n4,\"{fn UCASE(x)}\"\n"), "INSERT INTO t FORMAT CSV\n4,\"{fn UCASE(x)}\"\n");
+    ASSERT_EQ(replaceEscapeSequences("insert into db.t (id, s) settings async_insert = 1 format JSONEachRow {\"s\": \"{ts '2017-01-01 10:01:01'}\"}"),
+        "insert into db.t (id, s) settings async_insert = 1 format JSONEachRow {\"s\": \"{ts '2017-01-01 10:01:01'}\"}");
+
+    // VALUES, FORMAT Values and SELECT are SQL.
+    ASSERT_EQ(replaceEscapeSequences("INSERT INTO t VALUES (5, {fn UCASE('x')})"), "INSERT INTO t VALUES (5, upperUTF8('x'))");
+    ASSERT_EQ(replaceEscapeSequences("INSERT INTO t FORMAT Values (5, {fn UCASE('x')})"), "INSERT INTO t FORMAT Values (5, upperUTF8('x'))");
+    ASSERT_EQ(replaceEscapeSequences("INSERT INTO t FORMAT `values` (5, {fn UCASE('x')})"), "INSERT INTO t FORMAT `values` (5, upperUTF8('x'))");
+    ASSERT_EQ(replaceEscapeSequences("INSERT INTO t SELECT {fn UCASE('x')}"), "INSERT INTO t SELECT upperUTF8('x')");
+}
+
+TEST(EscapeSequencesCase, FindInsertFormatData) {
+    const auto data_after = [] (const std::string & query, const std::string & prefix) {
+        ASSERT_EQ(query.compare(0, prefix.size(), prefix), 0) << query;
+        EXPECT_EQ(findInsertFormatData(query), std::optional<std::size_t>(prefix.size())) << query;
+    };
+
+    data_after("INSERT INTO t FORMAT TSV\n1\n", "INSERT INTO t FORMAT TSV");
+    data_after("insert into t format CSV 1,2", "insert into t format CSV");
+    data_after("INSERT INTO TABLE db.t FORMAT TSV\n", "INSERT INTO TABLE db.t FORMAT TSV");
+    data_after("INSERT INTO `my db`.\"my t\" (a, `b c`) FORMAT \"TSV\"\n", "INSERT INTO `my db`.\"my t\" (a, `b c`) FORMAT \"TSV\"");
+    data_after("INSERT INTO format FORMAT TSV\n", "INSERT INTO format FORMAT TSV");
+    data_after("INSERT INTO t (format) FORMAT TSV\n", "INSERT INTO t (format) FORMAT TSV");
+    data_after("INSERT INTO t SETTINGS a = 1, b = 'FORMAT x' FORMAT TSV\n", "INSERT INTO t SETTINGS a = 1, b = 'FORMAT x' FORMAT TSV");
+    data_after("INSERT INTO t RETURNING (SELECT count() FROM t) FORMAT TSV\n", "INSERT INTO t RETURNING (SELECT count() FROM t) FORMAT TSV");
+    data_after("INSERT INTO FUNCTION file('a.tsv', 'TSV') FORMAT TSV\n", "INSERT INTO FUNCTION file('a.tsv', 'TSV') FORMAT TSV");
+    data_after("INSERT INTO FUNCTION s3('u') PARTITION BY (a % 2) FORMAT CSV\n", "INSERT INTO FUNCTION s3('u') PARTITION BY (a % 2) FORMAT CSV");
+    data_after("WITH 1 AS x INSERT INTO t FORMAT TSV\n", "WITH 1 AS x INSERT INTO t FORMAT TSV");
+    data_after("/* c */ INSERT -- c\nINTO t FORMAT TSV\n", "/* c */ INSERT -- c\nINTO t FORMAT TSV");
+    data_after("INSERT INTO t FORMAT TSV\n'unclosed \"quote", "INSERT INTO t FORMAT TSV");
+    data_after("INSERT INTO {target:Identifier} FORMAT TSV\nnorth@region", "INSERT INTO {target:Identifier} FORMAT TSV");
+    data_after("INSERT INTO db.{t:Identifier} FORMAT TSV\n", "INSERT INTO db.{t:Identifier} FORMAT TSV");
+    data_after("INSERT INTO dest (select) FORMAT TSV\n{fn UCASE(x)}", "INSERT INTO dest (select) FORMAT TSV");
+    data_after("INSERT INTO dest (with, x) FORMAT TSV\n", "INSERT INTO dest (with, x) FORMAT TSV");
+    data_after("WITH 1 AS insert INSERT INTO dest FORMAT TSV\nnorth@region", "WITH 1 AS insert INSERT INTO dest FORMAT TSV");
+    data_after("WITH 1 AS select INSERT INTO dest FORMAT TSV\n", "WITH 1 AS select INSERT INTO dest FORMAT TSV");
+    data_after("WITH insert AS (SELECT 1) INSERT INTO dest FORMAT TSV\n", "WITH insert AS (SELECT 1) INSERT INTO dest FORMAT TSV");
+    data_after("INSERT INTO t SETTINGS a = @format, b = {v:UInt8}, c = -1 FORMAT TSV\n", "INSERT INTO t SETTINGS a = @format, b = {v:UInt8}, c = -1 FORMAT TSV");
+    // With allow_settings_after_format_in_insert, SETTINGS can follow the format name.
+    data_after("INSERT INTO dest FORMAT TSV SETTINGS max_threads = ?\nhello", "INSERT INTO dest FORMAT TSV SETTINGS max_threads = ?");
+    data_after("INSERT INTO dest FORMAT TSV SETTINGS a = 1, b = 'x'\nhello", "INSERT INTO dest FORMAT TSV SETTINGS a = 1, b = 'x'");
+    // Text that isn't a SETTINGS clause is data.
+    data_after("INSERT INTO dest FORMAT TSV\nSETTINGS\tx\n", "INSERT INTO dest FORMAT TSV");
+    data_after("INSERT INTO FUNCTION file('a') PARTITION BY format FORMAT TSV\n", "INSERT INTO FUNCTION file('a') PARTITION BY format FORMAT TSV");
+
+    for (const std::string query : {
+        "SELECT 1 FORMAT TSV",
+        "INSERT INTO t VALUES (1)",
+        "INSERT INTO t FORMAT Values (1)",
+        "INSERT INTO t FORMAT VALUES (1)",
+        "INSERT INTO t SELECT * FROM s FORMAT TSV",
+        "INSERT INTO t (SELECT 1)",
+        "INSERT INTO t FROM INFILE 'a.tsv' FORMAT TSV",
+        "INSERT INTO t FORMAT",
+        "INSERT INTO t FORMAT 'TSV'",
+        "WITH 1 AS x SELECT x",
+        "INSERT INTO 't' FORMAT TSV\n",
+        "INSERT INTO d SETTINGS max_threads = @format SELECT ?",
+        "INSERT INTO FUNCTION file('a', TSV, 'format String') PARTITION BY format SELECT ? WHERE 0",
+        "INSERT INTO t FORMAT `V\\x61lues` (?)",
+        "INSERT INTO t FORMAT \xE2\x80\x9CValues\xE2\x80\x9D (?)",
+        "INSERT INTO t FORMAT \"values\" (?)",
+        "WITH 1 AS insert SELECT 1",
+        "",
+    }) {
+        EXPECT_EQ(findInsertFormatData(query), std::nullopt) << query;
+    }
+}
+
+TEST(EscapeSequencesCase, FindInsertFormatDataIgnoresLocale) {
+    // In a Turkish 8-bit locale, toupper('i') isn't 'I'. Keywords are ASCII and must still match.
+    const std::string previous = std::setlocale(LC_CTYPE, nullptr);
+    if (!std::setlocale(LC_CTYPE, "tr_TR.ISO8859-9") && !std::setlocale(LC_CTYPE, "tr_TR.ISO-8859-9"))
+        GTEST_SKIP() << "no Turkish locale";
+
+    const auto data_begin = findInsertFormatData("insert into t format TSV\nuser@tag");
+    std::setlocale(LC_CTYPE, previous.c_str());
+    EXPECT_EQ(data_begin, std::optional<std::size_t>(std::string("insert into t format TSV").size()));
+}
