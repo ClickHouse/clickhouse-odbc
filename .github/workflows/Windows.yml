@@ -1,5 +1,9 @@
 name: Build and Test - Windows
 
+# The Cloud tests (the steps that check CLOUD_TESTS_ENABLED) run after a merge to master, in the
+# nightly run and in a manual run. On a pull request they run only when a maintainer adds the
+# tests:run-cloud label: then tests-cloud-label.yml calls this workflow with `cloud: true`. A pull
+# request from a fork has no secrets, so it never runs them.
 on:
   workflow_dispatch:
   schedule:
@@ -8,9 +12,18 @@ on:
     branches: [ master ]
   pull_request:
     branches: [ '**' ]
+  workflow_call:
+    inputs:
+      cloud:
+        description: "Run the Cloud tests on a pull request, with only the build configurations that run them"
+        type: boolean
+        default: false
 
 concurrency:
-  group: windows-${{ github.head_ref || github.run_id }}
+  # A call for the tests:run-cloud label has the same head_ref as the run of the pull request, so it
+  # gets a group of its own: else one run would cancel the other. A branch name cannot contain `:`,
+  # so no other run has this group.
+  group: windows-${{ inputs.cloud && 'cloud:' || '' }}${{ github.head_ref || github.run_id }}
   cancel-in-progress: true
 
 defaults:
@@ -24,14 +37,18 @@ jobs:
     with:
       main: default
       # Each supported version runs x64 Debug only: it runs the Python and TLS tests, and no Cloud
-      # tests (the Cloud server does not change with the matrix).
-      extra_jobs: '[{"os": "windows-2025", "odbc_provider": "MDAC", "build_type": "Debug", "architecture": "x64", "wsl_distribution": "Ubuntu-24.04"}]'
+      # tests (the Cloud server does not change with the matrix). So a call for the tests:run-cloud
+      # label runs no other version.
+      extra_jobs: >-
+        ${{ inputs.cloud && '[]' || '[{"os": "windows-2025", "odbc_provider": "MDAC", "build_type": "Debug", "architecture": "x64", "wsl_distribution": "Ubuntu-24.04"}]' }}
 
   build_and_test:
     needs: versions
 
     env:
-      CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
+      # On a pull request, only a call for the tests:run-cloud label runs the Cloud tests.
+      CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' && (github.event_name != 'pull_request' || inputs.cloud == true) }}
+      JWT_TESTS_ENABLED: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY != '' }}
       # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
       # (test/run_cloud_tests.*).
       CLOUD_TEST_SHARDS: 8
@@ -44,8 +61,10 @@ jobs:
       matrix:
         os: [windows-2025]
         odbc_provider: [MDAC]
-        build_type: [Debug, Release]
-        architecture: [x86, x64]
+        # A call for the tests:run-cloud label builds only Release x64, the configuration of the
+        # Cloud tests.
+        build_type: ${{ fromJSON(inputs.cloud && '["Release"]' || '["Debug", "Release"]') }}
+        architecture: ${{ fromJSON(inputs.cloud && '["x64"]' || '["x86", "x64"]') }}
         wsl_distribution: [Ubuntu-24.04]
         # The ClickHouse server versions (.github/clickhouse-versions.json): the build configurations
         # above run with the default version; each supported version runs one build configuration
@@ -335,6 +354,14 @@ jobs:
       run: |
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
+    - name: Sign the JWTs for the Cloud tests
+      id: jwt
+      if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && matrix.architecture == 'x64' && env.JWT_TESTS_ENABLED == 'true' }}
+      shell: bash
+      env:
+        CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY }}
+      run: bash ../source/test/cloud-jwt/ci-sign.sh
+
     # The Cloud tests run with the connection pooling of the Driver Manager. With CH_ODBC_TEST_CONNECTION_POOLING, the
     # test programs enable pooling, and the test fixture is an ODBC 3.80 application (driver/test/gtest_main.cpp,
     # client_test_base.h).
@@ -352,6 +379,8 @@ jobs:
       env:
         CH_ODBC_TEST_CONNECTION_POOLING: "1"
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT:${{ env.CLOUD_TESTS_NOT_POOLED }}
+        CLICKHOUSE_ODBC_TEST_JWT: ${{ steps.jwt.outputs.token }}
+        CLICKHOUSE_ODBC_TEST_JWT_EXPIRED: ${{ steps.jwt.outputs.expired_token }}
       run: |
         $drivers = "ClickHouse ODBC Driver (ANSI)", "ClickHouse ODBC Driver (Unicode)"
         foreach ($driver in $drivers) {
