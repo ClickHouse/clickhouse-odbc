@@ -249,14 +249,15 @@ jobs:
             > ./coverage.lcov
 
     # A PR from a fork has no access to the secret, so a failed upload does not fail the job.
-    # root_dir is the checkout: Codecov matches the paths of the report to the files of the repo there.
+    # The uploader runs in the checkout: it lists the files of the repo there, matches the paths of
+    # the report to them, and opens them by their path in the repo.
     - name: Upload the coverage to Codecov
       uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
       with:
         token: ${{ secrets.CODECOV_TOKEN }}
         files: ${{ github.workspace }}/build/coverage.lcov
         disable_search: true
-        root_dir: ${{ github.workspace }}/source
+        working-directory: ${{ github.workspace }}/source
         fail_ci_if_error: false
 
     - name: Convert report to JSON
