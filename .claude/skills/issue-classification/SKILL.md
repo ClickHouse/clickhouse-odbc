@@ -247,11 +247,11 @@ gets a native class. Its ZSTD compression (`driver/http_client.cpp`) is the HTTP
 do what the ODBC specification requires. The label is not a class: it does not change the
 impacts, the area, or the priority, and it goes with any area. Apply it when both are true:
 
-1. The issue names the part of the
+1. You can name the part of the
    [ODBC reference](https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference)
    that the driver breaks: a function page, the conversion tables (Appendix D), the state
    transition tables (Appendix B), or the SQLSTATEs (Appendix A). When the issue does not name
-   it, add it in the triage comment.
+   it, name it in the triage comment.
 2. A run or the code shows the deviation.
 
 Examples: a wrong return code or SQLSTATE, a `SQLGetInfo` value in the wrong form or one that
