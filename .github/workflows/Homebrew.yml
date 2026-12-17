@@ -39,7 +39,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: homebrew-${{ github.head_ref || github.run_id }}
+  group: homebrew-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -89,8 +89,10 @@ jobs:
         f.sub!(/^  sha256 ".*"$/, %(  sha256 "#{sha}")) or abort "no sha256 line"
         f.sub!(/^  bottle do\n.*?^  end\n/m, "")
         unless extra.empty?
-          # A line of its own after the %w[] list, so that #{...} in the argument is interpolated.
-          f.sub!(/^(\s*)args = %w\[\n.*?^\s*\]\n/m) { "#{$&}#{$1}args << \"#{extra}\" if OS.mac?\n" } or abort "no args = %w[ list"
+          # A line of its own after the %w[] list. Each #{...} in the argument stays Ruby code, so that it is
+          # interpolated; the rest of the argument is escaped for a Ruby string.
+          lit = extra.split(/(#\{[^{}]*\})/).map { |s| s.start_with?('#{') ? s : s.inspect[1..-2] }.join
+          f.sub!(/^(\s*)args = %w\[\n.*?^\s*\]\n/m) { "#{$&}#{$1}args << \"#{lit}\" if OS.mac?\n" } or abort "no args = %w[ list"
         end
         File.write(dst, f)
         RUBY
