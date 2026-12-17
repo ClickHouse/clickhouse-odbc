@@ -45,6 +45,163 @@ static Token::Type LookupIdent(const std::string & ident) {
     return Token::IDENT;
 }
 
+/// If a quoted string or name starts at pos, returns the position after its closing quote.
+const char * FindQuotedEnd(const char * pos, const char * end, char quote) {
+    if (pos >= end || *pos != quote) {
+        return nullptr;
+    }
+
+    bool has_slash = false;
+    for (++pos; pos < end; ++pos) {
+        if (*pos == '\\' && !has_slash) {
+            has_slash = true;
+            continue;
+        }
+        if (*pos == quote && !has_slash) {
+            return pos + 1;
+        }
+
+        has_slash = false;
+    }
+
+    return nullptr;
+}
+
+bool IsIdentChar(char c) {
+    return isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
+}
+
+/// If a heredoc ($tag$ ... $tag$, the tag can be empty) starts at pos, returns the position after
+/// its closing tag. A '$' right after a name character is part of that name, not a heredoc.
+const char * FindHeredocEnd(const char * begin, const char * pos, const char * end) {
+    if (pos >= end || *pos != '$' || (pos > begin && IsIdentChar(pos[-1]))) {
+        return nullptr;
+    }
+
+    const char * tag_end = pos + 1;
+    while (tag_end < end && (isalnum(static_cast<unsigned char>(*tag_end)) || *tag_end == '_')) {
+        ++tag_end;
+    }
+    if (tag_end >= end || *tag_end != '$') {
+        return nullptr;
+    }
+
+    const size_t tag_size = tag_end + 1 - pos;
+    for (const char * body = tag_end + 1; body + tag_size <= end; ++body) {
+        if (std::equal(pos, pos + tag_size, body)) {
+            return body + tag_size;
+        }
+    }
+
+    return nullptr;
+}
+
+/// UTF-8 of the typographic quotes that ClickHouse accepts: ‘string’ and “name”.
+constexpr char LEFT_SINGLE_QUOTE[] = "\xE2\x80\x98";
+constexpr char RIGHT_SINGLE_QUOTE[] = "\xE2\x80\x99";
+constexpr char LEFT_DOUBLE_QUOTE[] = "\xE2\x80\x9C";
+constexpr char RIGHT_DOUBLE_QUOTE[] = "\xE2\x80\x9D";
+
+bool StartsWith(const char * pos, const char * end, const char * prefix) {
+    for (; *prefix; ++pos, ++prefix) {
+        if (pos >= end || *pos != *prefix) {
+            return false;
+        }
+    }
+    return true;
+}
+
+const char * FindUnicodeQuotedEnd(const char * pos, const char * end) {
+    const char * closing = nullptr;
+    if (StartsWith(pos, end, LEFT_SINGLE_QUOTE)) {
+        closing = RIGHT_SINGLE_QUOTE;
+    } else if (StartsWith(pos, end, LEFT_DOUBLE_QUOTE)) {
+        closing = RIGHT_DOUBLE_QUOTE;
+    } else {
+        return nullptr;
+    }
+
+    for (pos += 3; pos < end; ++pos) {
+        if (StartsWith(pos, end, closing)) {
+            return pos + 3;
+        }
+    }
+
+    return nullptr;
+}
+
+/// If a comment starts at pos, returns the position after it. A block comment can be nested.
+const char * FindCommentEnd(const char * pos, const char * end) {
+    if (StartsWith(pos, end, "--")) {
+        while (pos < end && *pos != '\n') {
+            ++pos;
+        }
+        return pos;
+    }
+
+    if (!StartsWith(pos, end, "/*")) {
+        return nullptr;
+    }
+
+    size_t depth = 0;
+    while (pos < end) {
+        if (StartsWith(pos, end, "/*")) {
+            ++depth;
+            pos += 2;
+        } else if (StartsWith(pos, end, "*/")) {
+            pos += 2;
+            if (--depth == 0) {
+                return pos;
+            }
+        } else {
+            ++pos;
+        }
+    }
+
+    return nullptr;
+}
+
+/// Whether a token that the lexer has no other case for ends at pos: at a space, a parenthesis,
+/// an opening brace, a comma, or where a literal or a comment starts. It doesn't end at '}':
+/// an escape sequence ends at the first '}' outside literals, so a '}' here is part of the text.
+bool EndsOtherToken(const char * begin, const char * pos, const char * end) {
+    switch (*pos) {
+        case '(':
+        case ')':
+        case '{':
+        case ',':
+        case '\'':
+        case '"':
+        case '`':
+            return true;
+    }
+
+    return isspace(static_cast<unsigned char>(*pos)) || StartsWith(pos, end, LEFT_SINGLE_QUOTE)
+        || StartsWith(pos, end, LEFT_DOUBLE_QUOTE) || StartsWith(pos, end, "/*") || StartsWith(pos, end, "--")
+        || FindHeredocEnd(begin, pos, end);
+}
+
+/// If an array literal starts at pos, returns the position after its closing bracket.
+const char * FindBracketEnd(const char * begin, const char * pos, const char * end) {
+    size_t depth = 0;
+    while (pos < end) {
+        if (const char * literal_end = FindLiteralEnd(begin, pos, end)) {
+            pos = literal_end;
+            continue;
+        }
+        if (*pos == '[') {
+            ++depth;
+        } else if (*pos == ']') {
+            if (--depth == 0) {
+                return pos + 1;
+            }
+        }
+        ++pos;
+    }
+
+    return nullptr;
+}
+
 std::string to_upper(const StringView & str) {
     std::string ret(str.data(), str.size());
     std::transform(ret.begin(), ret.end(), ret.begin(), ::toupper);
@@ -52,6 +209,27 @@ std::string to_upper(const StringView & str) {
 }
 
 } // namespace
+
+const char * FindLiteralEnd(const char * begin, const char * pos, const char * end) {
+    if (pos >= end) {
+        return nullptr;
+    }
+
+    switch (*pos) {
+        case '\'':
+        case '"':
+        case '`':
+            return FindQuotedEnd(pos, end, *pos);
+        case '$':
+            return FindHeredocEnd(begin, pos, end);
+    }
+
+    if (const char * quoted_end = FindUnicodeQuotedEnd(pos, end)) {
+        return quoted_end;
+    }
+
+    return FindCommentEnd(pos, end);
+}
 
 Lexer::Lexer(const StringView text) : text_(text), cur_(text.data()), end_(text.data() + text.size()), emit_space_(false) {}
 
@@ -153,50 +331,51 @@ Token Lexer::NextToken() {
 
             case '\'': {
                 const char * st = cur_;
-                bool has_slash = false;
-
-                for (++cur_; cur_ < end_; ++cur_) {
-                    if (*cur_ == '\\' && !has_slash) {
-                        has_slash = true;
-                        continue;
-                    }
-                    if (*cur_ == '\'' && !has_slash) {
-                        return Token {Token::STRING, StringView(st, ++cur_)};
-                    }
-
-                    has_slash = false;
+                if (const char * string_end = FindQuotedEnd(cur_, end_, '\'')) {
+                    cur_ = string_end;
+                    return Token {Token::STRING, StringView(st, cur_)};
                 }
 
+                cur_ = end_;
                 return Token {Token::INVALID, StringView(st, cur_)};
             }
 
             default: {
                 const char * st = cur_;
 
-                if (isalpha(*cur_) || *cur_ == '_' || *cur_ == '`') {
+                if (const char * comment_end = FindCommentEnd(cur_, end_)) {
+                    // A comment is a space between tokens.
+                    if (emit_space_) {
+                        cur_ = comment_end;
+                        return Token {Token::SPACE, StringView(st, cur_)};
+                    }
+                    cur_ = comment_end - 1;
+                    continue;
+                }
+
+                if (const char * quoted_end = FindUnicodeQuotedEnd(cur_, end_)) {
+                    // ‘string’ or “name”.
+                    cur_ = quoted_end;
+                    return Token {StartsWith(st, end_, LEFT_SINGLE_QUOTE) ? Token::STRING : Token::OTHER, StringView(st, cur_)};
+                }
+
+                if (isalpha(static_cast<unsigned char>(*cur_)) || *cur_ == '_' || *cur_ == '`') {
                     bool has_dot = false;
                     bool has_backtick = false;
 
                     while (cur_ < end_) {
                         if (*cur_ == '`') {
                             has_backtick = true;
-                            bool found_closing_backtick = false;
-
-                            for (++cur_; cur_ < end_; ++cur_) {
-                                if (*cur_ == '`') {
-                                    found_closing_backtick = true;
-                                    ++cur_;
-                                    break;
-                                }
-                            }
-
-                            if (!found_closing_backtick) {
+                            const char * name_end = FindQuotedEnd(cur_, end_, '`');
+                            if (!name_end) {
+                                cur_ = end_;
                                 return Token {Token::INVALID, StringView(st, cur_)};
                             }
+                            cur_ = name_end;
                         }
-                        else if (isalpha(*cur_) || *cur_ == '_') {
+                        else if (isalpha(static_cast<unsigned char>(*cur_)) || *cur_ == '_') {
                             for (++cur_; cur_ < end_; ++cur_) {
-                                if (!isalpha(*cur_) && !isdigit(*cur_) && *cur_ != '_') {
+                                if (!IsIdentChar(*cur_)) {
                                     break;
                                 }
                             }
@@ -222,7 +401,7 @@ Token Lexer::NextToken() {
                     }
                 }
 
-                if (isdigit(*cur_) || *cur_ == '.' || *cur_ == '-') {
+                if (isdigit(static_cast<unsigned char>(*cur_)) || *cur_ == '.' || *cur_ == '-') {
                     bool has_dot = *cur_ == '.';
                     bool has_minus = *cur_ == '-';
 
@@ -240,7 +419,7 @@ Token Lexer::NextToken() {
                             }
                         }
 
-                        if (!isdigit(*cur_)) {
+                        if (!isdigit(static_cast<unsigned char>(*cur_))) {
                             break;
                         }
                     }
@@ -248,10 +427,33 @@ Token Lexer::NextToken() {
                     return Token {Token::NUMBER, StringView(st, cur_)};
                 }
 
-                for (; cur_ < end_; ++cur_) {
-                    if (isspace(*cur_)) {
+                if (const char * heredoc_end = FindHeredocEnd(text_.data(), cur_, end_)) {
+                    cur_ = heredoc_end;
+                    return Token {Token::STRING, StringView(st, cur_)};
+                }
+
+                if (const char * name_end = FindQuotedEnd(cur_, end_, '"')) {
+                    // A double-quoted name, kept as one token so that a parenthesis or a comma in
+                    // it doesn't end a function argument.
+                    cur_ = name_end;
+                    return Token {Token::OTHER, StringView(st, cur_)};
+                }
+
+                // Any other run of characters, for example an operator. It ends at a space, at a
+                // parenthesis, an opening brace or a comma, so that "1+2)" still gives the closing
+                // parenthesis, and where a literal or a comment starts, so that it is read as its
+                // own token. An array literal, with its commas, stays in the token.
+                while (cur_ < end_) {
+                    if (*cur_ == '[') {
+                        if (const char * bracket_end = FindBracketEnd(text_.data(), cur_, end_)) {
+                            cur_ = bracket_end;
+                            continue;
+                        }
+                    }
+                    if (cur_ > st && EndsOtherToken(text_.data(), cur_, end_)) {
                         break;
                     }
+                    ++cur_;
                 }
 
                 return Token {Token::OTHER, StringView(st, cur_)};
