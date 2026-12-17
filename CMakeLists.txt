@@ -17,7 +17,15 @@ set (CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set (CMAKE_MODULE_PATH_orig ${CMAKE_MODULE_PATH})
 set (CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Modules")
 include (cmake/prevent_in_source_builds.cmake)
-set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3" CACHE STRING "Minimum OS X deployment version")
+# The oldest macOS that the driver supports. The libc++ headers of the SDKs do not agree
+# on the float and double std::to_chars: the MacOSX15.sdk of the Homebrew bottle runners
+# has it from macOS 13.4, the SDKs 15.0 to 15.5, 26 and 27 from macOS 13.3.
+# A target from -DCMAKE_OSX_DEPLOYMENT_TARGET or from the MACOSX_DEPLOYMENT_TARGET
+# environment variable wins (project() reads the environment variable), so a
+# package manager such as Homebrew can build for its own macOS version.
+if (NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET AND NOT DEFINED ENV{MACOSX_DEPLOYMENT_TARGET})
+    set (CMAKE_OSX_DEPLOYMENT_TARGET "13.4" CACHE STRING "Minimum macOS version")
+endif ()
 
 project (
     clickhouse-odbc
