@@ -17,11 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       formula_url:
-        description: "The formula to use (a raw URL)"
-        required: false
-        default: ""
-      extra_cmake_arg:
-        description: "One more CMake argument for the formula on macOS, for example -DCMAKE_OSX_DEPLOYMENT_TARGET=#{MacOS.version}"
+        description: "The formula to use (a raw URL), for example a changed formula on a branch of a fork"
         required: false
         default: ""
   schedule:
@@ -78,22 +74,15 @@ jobs:
     - name: Get the formula and point it to the tarball
       env:
         FORMULA_URL: ${{ inputs.formula_url || env.DEFAULT_FORMULA_URL }}
-        EXTRA_CMAKE_ARG: ${{ inputs.extra_cmake_arg }}
       run: |
         curl -fsSL "$FORMULA_URL" -o "$RUNNER_TEMP/upstream.rb"
         sha=$(shasum -a 256 "$TARBALL" | awk '{print $1}')
-        ruby - "$RUNNER_TEMP/upstream.rb" "$RUNNER_TEMP/clickhouse-odbc.rb" "$TARBALL" "$sha" "$EXTRA_CMAKE_ARG" <<'RUBY'
-        src, dst, tarball, sha, extra = ARGV
+        ruby - "$RUNNER_TEMP/upstream.rb" "$RUNNER_TEMP/clickhouse-odbc.rb" "$TARBALL" "$sha" <<'RUBY'
+        src, dst, tarball, sha = ARGV
         f = File.read(src)
         f.sub!(/^  url ".*"$/, %(  url "file://#{tarball}")) or abort "no url line"
         f.sub!(/^  sha256 ".*"$/, %(  sha256 "#{sha}")) or abort "no sha256 line"
         f.sub!(/^  bottle do\n.*?^  end\n/m, "")
-        unless extra.empty?
-          # A line of its own after the %w[] list. Each #{...} in the argument stays Ruby code, so that it is
-          # interpolated; the rest of the argument is escaped for a Ruby string.
-          lit = extra.split(/(#\{[^{}]*\})/).map { |s| s.start_with?('#{') ? s : s.inspect[1..-2] }.join
-          f.sub!(/^(\s*)args = %w\[\n.*?^\s*\]\n/m) { "#{$&}#{$1}args << \"#{lit}\" if OS.mac?\n" } or abort "no args = %w[ list"
-        end
         File.write(dst, f)
         RUBY
         diff -u "$RUNNER_TEMP/upstream.rb" "$RUNNER_TEMP/clickhouse-odbc.rb" || true
