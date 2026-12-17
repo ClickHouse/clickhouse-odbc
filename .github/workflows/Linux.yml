@@ -17,6 +17,17 @@ on:
     branches: [ master ]
   pull_request:
     branches: [ '**' ]
+    # No build or test job reads these files, so a pull request that changes only them skips this
+    # workflow. When a job starts to read one of them, remove its pattern here. GitHub leaves the
+    # required checks of a skipped workflow pending: before a check of this workflow becomes
+    # required, move this filter into the jobs.
+    paths-ignore:
+      - '**.md'
+      - '.claude/**'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/CODEOWNERS'
+      - 'LICENSE'
   release:
     types:
       - published
