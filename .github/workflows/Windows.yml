@@ -346,11 +346,42 @@ jobs:
           # docker-compose.tls.yml adds the TLS endpoints of the TLS integration tests.
           compose_files+=(-f docker-compose.tls.yml)
         fi
+
+        # `podman-compose up` pulls the image only once, so a short error of Docker Hub (for example an
+        # HTTP 500) failed the job. Here the pull runs again after a pause. `podman-compose pull` cannot
+        # do this: it exits with 0 after a failed pull.
+        image="docker.io/clickhouse/clickhouse-server:$CLICKHOUSE_VERSION"  # the image of docker-compose.yml
+        attempts=5
+        for attempt in $(seq "$attempts"); do
+          if podman pull "$image"; then
+            break
+          fi
+          if (( attempt == attempts )); then
+            echo "::error::podman pull $image failed $attempts times"
+            exit 1
+          fi
+          echo "::warning::podman pull failed (attempt $attempt of $attempts), trying again in 60 seconds"
+          sleep 60
+        done
         podman-compose "${compose_files[@]}" up -d
 
+        # `podman-compose up -d` exits with 0 also when the container did not start, so check it here.
+        container=clickhouse-odbc-clickhouse-server  # container_name in docker-compose.yml
+        if [[ $(podman container inspect --format '{{.State.Running}}' "$container") != true ]]; then
+          echo "::error::The ClickHouse container did not start"
+          if podman container exists "$container"; then
+            podman logs "$container"
+          fi
+          exit 1
+        fi
+
         echo "Waiting for ClickHouse to start..."
-        timeout 60s bash -c \
-            'until curl -s -o /dev/null -w "%{http_code}" http://localhost:8123 | grep -q "200"; do sleep 2; done'
+        if ! timeout 60s bash -c \
+            'until curl -s -o /dev/null -w "%{http_code}" http://localhost:8123 | grep -q "200"; do sleep 2; done'; then
+          echo "::error::ClickHouse did not answer on port 8123 in 60 seconds"
+          podman logs "$container"
+          exit 1
+        fi
 
         # One request with no retry: a retry would append its reply to the part of a reply that failed.
         version=$(curl -sS --fail --max-time 10 'http://localhost:8123/?query=SELECT%20version()')
