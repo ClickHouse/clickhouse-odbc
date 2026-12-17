@@ -352,8 +352,8 @@ static SQLHDBC driverConnection(SQLHDBC dbc)
     return driver_dbc;
 }
 
-// Two users, one after the other, connect with a connection string that no other test uses, so the pool has only the
-// connection of the first user for the second one.
+// Three users, one after the other, connect with a connection string that no other test uses, so the pool has only the
+// connection of the first user for the next one.
 TEST_F(ResetConnectionTest, PooledConnectionHasTheAttributesOfTheConnect)
 {
     if (!TestEnvironment::connectionPooling())
@@ -367,23 +367,41 @@ TEST_F(ResetConnectionTest, PooledConnectionHasTheAttributesOfTheConnect)
         ODBC_CALL_ON_ENV_THROW(henv, SQLAllocHandle(SQL_HANDLE_DBC, henv, &hdbc));
     };
 
+    SQLHDBC first_driver_dbc = nullptr;
+    SQLINTEGER length = 0;
+    std::string connect_catalog;
+    std::string other_catalog;
+
+    // A user changes the attributes and gives the connection back to the pool, which resets it.
+    const auto change_and_give_back = [&] {
+        ODBC_CALL_ON_DBC_THROW(hdbc, setUIntegerAttr(SQL_ATTR_METADATA_ID, SQL_TRUE));
+        setCurrentCatalog(other_catalog);
+        EXPECT_EQ(getCurrentCatalog(length), other_catalog);
+        disconnect();
+        renew_handle();
+    };
+
+    // The next user gets the pooled connection, with the attributes of the connect.
+    const auto connect_and_check = [&] {
+        connect(pooled_connection_string);
+        EXPECT_EQ(driverConnection(hdbc), first_driver_dbc) << "The Driver Manager did not give the pooled connection";
+        EXPECT_EQ(getUIntegerAttr(SQL_ATTR_METADATA_ID), static_cast<SQLUINTEGER>(SQL_FALSE));
+        EXPECT_EQ(getCurrentCatalog(length), connect_catalog);
+    };
+
     // The first user.
     disconnect();
     renew_handle();
     connect(pooled_connection_string);
-    const auto first_driver_dbc = driverConnection(hdbc);
-    SQLINTEGER length = 0;
-    const auto connect_catalog = getCurrentCatalog(length);
-    const std::string other_catalog = (connect_catalog == "default" ? "system" : "default");
-    ODBC_CALL_ON_DBC_THROW(hdbc, setUIntegerAttr(SQL_ATTR_METADATA_ID, SQL_TRUE));
-    setCurrentCatalog(other_catalog);
-    ASSERT_EQ(getCurrentCatalog(length), other_catalog);
-    disconnect();
-    renew_handle();
+    first_driver_dbc = driverConnection(hdbc);
+    connect_catalog = getCurrentCatalog(length);
+    other_catalog = (connect_catalog == "default" ? "system" : "default");
+    change_and_give_back();
 
-    // Connections with another connection string cannot get the pooled connection. Without pooling, the driver freed
+    // Connections with other connection strings cannot get the pooled connection. Without pooling, the driver freed
     // the connection of the first user, and a new connection can get the same handle by chance: these connections
-    // make it unlikely that the second user gets it (one connection was not enough).
+    // make it unlikely that the second user gets it (one connection was not enough). Each one has a connection string
+    // of its own, so that a pool with a maximum size per connection string does not make them wait.
     struct Connections
     {
         std::vector<SQLHDBC> handles;
@@ -395,8 +413,9 @@ TEST_F(ResetConnectionTest, PooledConnectionHasTheAttributesOfTheConnect)
             }
         }
     } others;
-    auto other_connection_string = fromUTF8<PTChar>("DSN=" + dsn + ";ClientName=PooledConnectionTestOther");
     for (int i = 0; i < 8; ++i) {
+        auto other_connection_string
+            = fromUTF8<PTChar>("DSN=" + dsn + ";ClientName=PooledConnectionTestOther" + std::to_string(i));
         SQLHDBC other_dbc = nullptr;
         ODBC_CALL_ON_ENV_THROW(henv, SQLAllocHandle(SQL_HANDLE_DBC, henv, &other_dbc));
         others.handles.push_back(other_dbc);
@@ -405,11 +424,17 @@ TEST_F(ResetConnectionTest, PooledConnectionHasTheAttributesOfTheConnect)
         EXPECT_NE(driverConnection(other_dbc), first_driver_dbc) << "A new connection got the handle of the first user";
     }
 
-    // The second user.
-    connect(pooled_connection_string);
-    EXPECT_EQ(driverConnection(hdbc), first_driver_dbc) << "The Driver Manager did not give the pooled connection";
-    EXPECT_EQ(getUIntegerAttr(SQL_ATTR_METADATA_ID), static_cast<SQLUINTEGER>(SQL_FALSE));
-    EXPECT_EQ(getCurrentCatalog(length), connect_catalog);
+    // The second user, and a third one after the second changed the attributes again: each return to the pool resets
+    // them, not only the first one.
+    {
+        SCOPED_TRACE("second user");
+        connect_and_check();
+        change_and_give_back();
+    }
+    {
+        SCOPED_TRACE("third user");
+        connect_and_check();
+    }
 }
 
 #endif
