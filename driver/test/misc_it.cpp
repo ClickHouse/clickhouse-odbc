@@ -64,14 +64,15 @@ TEST_F(MiscellaneousTest, GetDatabaseVersionTruncated) {
 
     const auto expected_version = expectedDatabaseVersion();
 
-    // With no buffer, the length of the whole value.
+    // With no buffer, the length of the whole value, in bytes.
     SQLSMALLINT full_length = 0;
     ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(hdbc, SQL_DBMS_VER, nullptr, 0, &full_length));
-    ASSERT_GT(full_length, 0);
+    ASSERT_EQ(full_length, static_cast<SQLSMALLINT>(expected_version.size() * sizeof(PTChar)));
 
     // The value is truncated to the buffer length minus the null-termination character, and is null-terminated.
-    // The length is still the length of the whole value.
-    std::basic_string<PTChar> param_version(5, 'x');
+    // The length is still the length of the whole value. The buffer has room for the 10 characters of the form and
+    // the space, which is less than the whole value: the ClickHouse version follows the space.
+    std::basic_string<PTChar> param_version(12, 'x');
     SQLSMALLINT param_version_len = 0;
     ASSERT_EQ(SQLGetInfo(
         hdbc,
@@ -81,7 +82,7 @@ TEST_F(MiscellaneousTest, GetDatabaseVersionTruncated) {
         &param_version_len), SQL_SUCCESS_WITH_INFO);
     EXPECT_THAT(extract_diagnostics(hdbc, SQL_HANDLE_DBC), ::testing::HasSubstr("[01004]"));
     EXPECT_EQ(param_version_len, full_length);
-    EXPECT_EQ(param_version, expected_version.substr(0, 4) + PTChar{});
+    EXPECT_EQ(param_version, expected_version.substr(0, 11) + PTChar{});
 }
 
 TEST_F(MiscellaneousTest, GetDriverVersion) {
