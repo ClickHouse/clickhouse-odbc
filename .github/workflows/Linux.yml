@@ -17,6 +17,17 @@ on:
     branches: [ master ]
   pull_request:
     branches: [ '**' ]
+    # No build or test job reads these files, so a pull request that changes only them skips this
+    # workflow. When a job starts to read one of them, remove its pattern here. GitHub leaves the
+    # required checks of a skipped workflow pending: before a check of this workflow becomes
+    # required, move this filter into the jobs.
+    paths-ignore:
+      - '**.md'
+      - '.claude/**'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/CODEOWNERS'
+      - 'LICENSE'
   release:
     types:
       - published
@@ -33,10 +44,13 @@ permissions:
 
 concurrency:
   # Publishing a pre-release triggers both `published` and `prereleased`, only one run is needed.
-  # A call for the tests:run-cloud label has the same head_ref as the run of the pull request, so it
-  # gets a group of its own: else one run would cancel the other. A branch name cannot contain `:`,
-  # so no other run has this group.
-  group: linux-${{ inputs.cloud && 'cloud:' || '' }}${{ github.head_ref || (github.event_name == 'release' && github.ref) || github.run_id }}
+  # A pull request gets the group of its number, not of its branch name: two forks, or a fork and
+  # this repository, can have branches with the same name. So a new push cancels only the older run
+  # of the same pull request.
+  # A call for the tests:run-cloud label has the same number as the run of the pull request, so it
+  # gets a group of its own: else one run would cancel the other.
+  # Other groups end in a number or in `refs/tags/...`, so no other run has a `linux-cloud:` group.
+  group: linux-${{ inputs.cloud && 'cloud:' || '' }}${{ github.event.pull_request.number || (github.event_name == 'release' && github.ref) || github.run_id }}
   cancel-in-progress: true
 
 defaults:
@@ -146,7 +160,10 @@ jobs:
       timeout-minutes: 15
       if: ${{ matrix.compiler == 'GCC' }}
       # GCC 12 is the oldest GCC with adequate C++23 support; Ubuntu 22.04 defaults to GCC 11.
-      run: sudo apt install -y gcc-12 g++-12 gdb
+      # The runner image already has GCC 12. `--no-upgrade` keeps that version: an upgrade downloads
+      # all of GCC 12 (about 70 MB), and a slow mirror cannot deliver it within the timeout.
+      # `--no-install-recommends` skips libc6-dbg, which gdb recommends and which can upgrade libc6.
+      run: sudo apt install -y --no-upgrade --no-install-recommends gcc-12 g++-12 gdb
 
     - name: Install dependencies - Cleanup
       timeout-minutes: 15

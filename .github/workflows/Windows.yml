@@ -12,6 +12,17 @@ on:
     branches: [ master ]
   pull_request:
     branches: [ '**' ]
+    # No build or test job reads these files, so a pull request that changes only them skips this
+    # workflow. When a job starts to read one of them, remove its pattern here. GitHub leaves the
+    # required checks of a skipped workflow pending: before a check of this workflow becomes
+    # required, move this filter into the jobs.
+    paths-ignore:
+      - '**.md'
+      - '.claude/**'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/CODEOWNERS'
+      - 'LICENSE'
   workflow_call:
     inputs:
       cloud:
@@ -20,10 +31,13 @@ on:
         default: false
 
 concurrency:
-  # A call for the tests:run-cloud label has the same head_ref as the run of the pull request, so it
-  # gets a group of its own: else one run would cancel the other. A branch name cannot contain `:`,
-  # so no other run has this group.
-  group: windows-${{ inputs.cloud && 'cloud:' || '' }}${{ github.head_ref || github.run_id }}
+  # A pull request gets the group of its number, not of its branch name: two forks, or a fork and
+  # this repository, can have branches with the same name. So a new push cancels only the older run
+  # of the same pull request.
+  # A call for the tests:run-cloud label has the same number as the run of the pull request, so it
+  # gets a group of its own: else one run would cancel the other.
+  # Other groups end in a number, so no other run has a `windows-cloud:` group.
+  group: windows-${{ inputs.cloud && 'cloud:' || '' }}${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 defaults:
@@ -295,13 +309,31 @@ jobs:
         Write-Host "List of enabled DSNs:"
         Get-OdbcDsn -DsnType "System"
 
-    - name: Enable WSL and Install Dependencies
+    - name: Enable WSL
       uses: Vampire/setup-wsl@v5
       with:
           distribution: ${{ matrix.wsl_distribution }}
-          additional-packages:
-            podman
-            podman-compose
+
+    - name: Install Dependencies in WSL
+      shell: wsl-bash {0}
+      run: |
+        # The additional-packages input of setup-wsl runs apt-get only once, so a short outage of the
+        # Ubuntu package servers (a mirror sync, an HTTP error, a DNS failure) failed the job. Here
+        # both commands run again after a pause. The install is in the loop too: `apt-get update`
+        # exits with 0 when it only warns that it could not download the package lists.
+        export DEBIAN_FRONTEND=noninteractive
+        attempts=5
+        for attempt in $(seq "$attempts"); do
+          if apt-get update && apt-get install --yes --no-install-recommends podman podman-compose; then
+            exit 0
+          fi
+          if (( attempt < attempts )); then
+            echo "::warning::apt-get failed (attempt $attempt of $attempts), trying again in 60 seconds"
+            sleep 60
+          fi
+        done
+        echo "::error::apt-get failed $attempts times"
+        exit 1
 
     - name: Generate the TLS test certificates
       if: ${{ matrix.architecture == 'x64' }}
@@ -328,11 +360,46 @@ jobs:
           # docker-compose.tls.yml adds the TLS endpoints of the TLS integration tests.
           compose_files+=(-f docker-compose.tls.yml)
         fi
+
+        # `podman-compose up` pulls the image only once, so a short error of Docker Hub (for example an
+        # HTTP 500) failed the job. Here the pull runs again after a pause. `podman-compose pull` cannot
+        # do this: it exits with 0 after a failed pull.
+        image="docker.io/clickhouse/clickhouse-server:$CLICKHOUSE_VERSION"  # the image of docker-compose.yml
+        attempts=5
+        for attempt in $(seq "$attempts"); do
+          if podman pull "$image"; then
+            break
+          fi
+          if (( attempt == attempts )); then
+            echo "::error::podman pull $image failed $attempts times"
+            exit 1
+          fi
+          echo "::warning::podman pull failed (attempt $attempt of $attempts), trying again in 60 seconds"
+          sleep 60
+        done
         podman-compose "${compose_files[@]}" up -d
 
+        # `podman-compose up -d` exits with 0 also when the container did not start. So the wait also
+        # checks that the container runs: a container that did not start, or that stops while the
+        # server starts, fails the step at once.
+        container=clickhouse-odbc-clickhouse-server  # container_name in docker-compose.yml
         echo "Waiting for ClickHouse to start..."
-        timeout 60s bash -c \
-            'until curl -s -o /dev/null -w "%{http_code}" http://localhost:8123 | grep -q "200"; do sleep 2; done'
+        deadline=$((SECONDS + 60))
+        until curl -s -o /dev/null --max-time 5 -w "%{http_code}" http://localhost:8123 | grep -q "200"; do
+          if [[ $(podman container inspect --format '{{.State.Running}}' "$container") != true ]]; then
+            echo "::error::The ClickHouse container is not running"
+            if podman container exists "$container"; then
+              podman logs "$container"
+            fi
+            exit 1
+          fi
+          if (( SECONDS >= deadline )); then
+            echo "::error::ClickHouse did not answer on port 8123 in 60 seconds"
+            podman logs "$container"
+            exit 1
+          fi
+          sleep 2
+        done
 
         # One request with no retry: a retry would append its reply to the part of a reply that failed.
         version=$(curl -sS --fail --max-time 10 'http://localhost:8123/?query=SELECT%20version()')
