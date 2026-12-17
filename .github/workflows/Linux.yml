@@ -33,10 +33,12 @@ permissions:
 
 concurrency:
   # Publishing a pre-release triggers both `published` and `prereleased`, only one run is needed.
-  # A call for the tests:run-cloud label has the same head_ref as the run of the pull request, so it
-  # gets a group of its own: else one run would cancel the other. A branch name cannot contain `:`,
-  # so no other run has this group.
-  group: linux-${{ inputs.cloud && 'cloud:' || '' }}${{ github.head_ref || (github.event_name == 'release' && github.ref) || github.run_id }}
+  # A pull request gets the group of its number, not of its branch name: two forks can have branches
+  # with the same name. So a new push cancels only the older run of the same pull request.
+  # A call for the tests:run-cloud label has the same number as the run of the pull request, so it
+  # gets a group of its own: else one run would cancel the other. No other group starts with
+  # `cloud:`, so no other run has this group.
+  group: linux-${{ inputs.cloud && 'cloud:' || '' }}${{ github.event.pull_request.number || (github.event_name == 'release' && github.ref) || github.run_id }}
   cancel-in-progress: true
 
 defaults:
