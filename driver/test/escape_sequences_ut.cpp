@@ -395,13 +395,15 @@ TEST(EscapeSequencesCase, UnclosedQuotedTextInArguments) {
 }
 
 TEST(EscapeSequencesCase, BraceInQuotedTextOrComment) {
-    // A '{' that the lexer reads as a part of a comment, a quoted name or a heredoc makes the escape sequence
-    // end before the '}' that ends its text. The escape fails, so the query is sent unchanged.
+    // A '{' that the lexer reads as a part of a string literal, a comment, a quoted name or a heredoc makes the
+    // escape sequence end before the '}' that ends its text. The escape fails, so the query is sent unchanged.
     for (const std::string query : {
         "SELECT {fn ABS(x /* { */)} AS a, 2 AS b -- }",
         "SELECT {fn CONCAT(x, \"{\")} AS a -- }\n, 2 AS b",
         "SELECT {fn LENGTH($${$$)} AS a, 2 AS b -- }",
         "SELECT {d '2020-01-01' /* { */} AS a, 2 AS b -- }",
+        "SELECT {fn CONCAT(x, '{')}, {fn CONCAT(y, '}')}",
+        "SELECT {fn LCASE(`{`)} AS a, 2 AS b -- }",
     }) {
         ASSERT_EQ(replaceEscapeSequences(query), query);
     }
