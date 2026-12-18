@@ -416,6 +416,14 @@ TEST(EscapeSequencesCase, BraceInQuotedTextOrComment) {
 
     // The text ends in a comment that is not closed in it, so the escape fails
     ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(-2 /* { */)} /* } */ + 3"), "SELECT {fn ABS(-2 /* { */)} /* } */ + 3");
+
+    // An escape sequence that the parser does not know is copied as it is, once
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn FOO /* { */} -- }\n, 1"), "SELECT {fn FOO /* { */} -- }\n, 1");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn INSERT /* { */} -- }\n, 1"), "SELECT {fn INSERT /* { */} -- }\n, 1");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS({fn FOO /* { */})} -- }\n, 1"),
+        "SELECT {fn ABS({fn FOO /* { */})} -- }\n, 1");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(1)}, {fn FOO /* { */} -- }\n, 1"),
+        "SELECT abs(1), {fn FOO /* { */} -- }\n, 1");
 }
 
 TEST(EscapeSequencesCase, TupleIndexesInArguments) {

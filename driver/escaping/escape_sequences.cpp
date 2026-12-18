@@ -556,6 +556,10 @@ std::optional<std::string> processEscapeSequences(const StringView seq) {
     }
     if (rest_lex.Peek().type != Token::EOS)
         return std::nullopt;
+    // The parser copies an escape sequence that it does not know as it is. That copy has the text after the '}'
+    // already, so the escape sequence is kept unchanged.
+    if (!rest.empty() && processed->find(seq.data(), 0, seq.size()) != std::string::npos)
+        return seq.to_string();
     return *processed + rest.to_string();
 }
 
