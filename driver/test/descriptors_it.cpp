@@ -203,6 +203,30 @@ TEST_F(DescriptorTest, DescribeParamAcceptsEveryParameterNumber) {
     }
 }
 
+TEST_F(DescriptorTest, ParameterQueriesIgnoreExtraBindings) {
+    SQLINTEGER values[3] = {1, 2, 3};
+    SQLLEN indicators[3] = {0, 0, 0};
+    prepare(hstmt, "SELECT ?, ?, ?");
+    for (SQLUSMALLINT i = 1; i <= 3; ++i)
+        STMT_OK(SQLBindParameter(hstmt, i, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0,
+                                 &values[i - 1], 0, &indicators[i - 1]));
+
+    for (const auto & [query, count] : std::vector<std::pair<std::string, SQLSMALLINT>>{
+             {"SELECT ?", 1}, {"SELECT 1", 0}}) {
+        prepare(hstmt, query);
+        EXPECT_EQ(numParams(hstmt), count);
+        SQLSMALLINT data_type = 0, decimal_digits = 0, nullable = 0;
+        SQLULEN parameter_size = 0;
+        EXPECT_EQ(SQLDescribeParam(hstmt, 2, &data_type, &parameter_size, &decimal_digits, &nullable), SQL_ERROR);
+        EXPECT_EQ(firstSqlState(SQL_HANDLE_STMT, hstmt), "07009");
+    }
+
+    prepare(hstmt, "SELECT ?");
+    STMT_OK(SQLBindParameter(hstmt, 3, SQL_PARAM_INPUT, SQL_C_SLONG, SQL_INTEGER, 0, 0,
+                             &values[2], 0, &indicators[2]));
+    EXPECT_EQ(numParams(hstmt), 1);
+}
+
 /***********************************************************************************************************************
  * Application and implementation parameter descriptors after SQLBindParameter
  ***********************************************************************************************************************

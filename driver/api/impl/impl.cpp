@@ -986,10 +986,7 @@ SQLRETURN NumParams(
     SQLSMALLINT *   out_parameter_count
 ) noexcept {
     auto func = [&] (Statement & statement) {
-        auto & ipd_desc = statement.getEffectiveDescriptor(SQL_ATTR_IMP_PARAM_DESC);
-        const auto ipd_record_count = ipd_desc.getRecordCount();
-
-        *out_parameter_count = ipd_record_count; // TODO: ...or statement.parameters.size()?
+        *out_parameter_count = static_cast<SQLSMALLINT>(statement.getParameterCount());
 
         return SQL_SUCCESS;
     };
@@ -1008,7 +1005,7 @@ SQLRETURN DescribeParam(
     auto func = [&] (Statement & statement) {
         auto & ipd_desc = statement.getEffectiveDescriptor(SQL_ATTR_IMP_PARAM_DESC);
 
-        if (parameter_number < 0 || parameter_number > ipd_desc.getRecordCount())
+        if (parameter_number == 0 || parameter_number > statement.getParameterCount())
             throw SqlException("Invalid descriptor index", "07009");
 
         auto & ipd_record = ipd_desc.getRecord(parameter_number, SQL_ATTR_IMP_PARAM_DESC);
