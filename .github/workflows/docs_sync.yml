@@ -31,7 +31,7 @@ env:
   TARGET_BRANCH: master
   # Path inside TARGET_REPO that mirrors this repo's docs. Wiped and replaced on
   # every sync so deletions and renames propagate.
-  TARGET_DOCS_PATH: docs/concepts/features/interfaces/odbc
+  TARGET_DOCS_PATH: docs/concepts/features/connect-to-clickhouse/drivers/odbc
   # This repo's docs folder (the source of truth).
   SOURCE_DOCS_PATH: docs
   # Stable branch on TARGET_REPO, force-pushed each run.
