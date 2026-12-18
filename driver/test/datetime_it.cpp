@@ -34,6 +34,12 @@ class DateTime
 
     virtual void TearDown() override {
         setEnvVar("TZ", orig_local_tz);
+#ifdef _win_
+        _putenv_s("TZ", orig_local_tz.value_or("").c_str());
+        _tzset();
+#else
+        tzset();
+#endif
         ClientTestWithParamBase<DateTimeParams>::TearDown();
     }
 
@@ -60,6 +66,8 @@ TEST_P(DateTime, GetData) {
 #ifdef _win_
     _putenv_s("TZ", params.local_tz.data());
     _tzset();
+#else
+    tzset(); // localtime_r() reads TZ again only after tzset()
 #endif
 
     const std::string query_orig = "SELECT " + params.expr + " AS col FORMAT " + params.format + " SETTINGS enable_time_time64_type = 1 ";
@@ -91,7 +99,7 @@ TEST_P(DateTime, GetData) {
         EXPECT_EQ(toUTF8(col), params.expected_str_val) << "expected: " << params.expected_str_val;;
     }
 
-    if (params.format == "RowBinaryWithNamesAndTypes") {
+    if (params.format == "RowBinaryWithNamesAndTypes" && params.expected_sql_type != SQL_TYPE_DATE) {
         return;
     }
 
@@ -195,6 +203,26 @@ INSTANTIATE_TEST_SUITE_P(
         DateTimeParams{"Date", "RowBinaryWithNamesAndTypes", "UTC",
             "toDate('2020-03-25')", SQL_TYPE_DATE,
             "2020-03-25", SQL_TIMESTAMP_STRUCT{2020, 3, 25, 0, 0, 0, 0}
+        },
+        DateTimeParams{"Date_TZ_West", "RowBinaryWithNamesAndTypes", "America/New_York",
+            "toDate('2020-03-25')", SQL_TYPE_DATE,
+            "2020-03-25", SQL_TIMESTAMP_STRUCT{2020, 3, 25, 0, 0, 0, 0}
+        },
+        DateTimeParams{"Nullable_Date_TZ_West", "RowBinaryWithNamesAndTypes", "America/New_York",
+            "toNullable(toDate('2020-03-25'))", SQL_TYPE_DATE,
+            "2020-03-25", SQL_TIMESTAMP_STRUCT{2020, 3, 25, 0, 0, 0, 0}
+        },
+        DateTimeParams{"Date_TZ_East", "RowBinaryWithNamesAndTypes", "Asia/Tokyo",
+            "toDate('2020-03-25')", SQL_TYPE_DATE,
+            "2020-03-25", SQL_TIMESTAMP_STRUCT{2020, 3, 25, 0, 0, 0, 0}
+        },
+        DateTimeParams{"Date_min_TZ_Kiritimati", "RowBinaryWithNamesAndTypes", "Pacific/Kiritimati",
+            "toDate('1970-01-01')", SQL_TYPE_DATE,
+            "1970-01-01", SQL_TIMESTAMP_STRUCT{1970, 1, 1, 0, 0, 0, 0}
+        },
+        DateTimeParams{"Date_max_TZ_West", "RowBinaryWithNamesAndTypes", "America/Los_Angeles",
+            "toDate('2149-06-06')", SQL_TYPE_DATE,
+            "2149-06-06", SQL_TIMESTAMP_STRUCT{2149, 6, 6, 0, 0, 0, 0}
         },
         DateTimeParams{"DateTime_TZ", "RowBinaryWithNamesAndTypes", "UTC",
             "toDateTime('2020-03-25 12:11:22', 'Asia/Kathmandu')", SQL_TYPE_TIMESTAMP,
