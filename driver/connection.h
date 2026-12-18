@@ -16,6 +16,10 @@ class DescriptorRecord;
 class Descriptor;
 class Statement;
 
+// Returns the value of a configuration attribute in a form that is safe to write to the log or to
+// an error message: secrets are masked.
+std::string loggableValue(const std::string & key, const std::string & value);
+
 class Connection
     : public Child<Environment, Connection>
 {
@@ -66,6 +70,9 @@ public:
     void setConnectionTimeout(SQLUINTEGER value);
     void setTimeout(SQLUINTEGER value);
 
+    // Restore the connection attributes that SQLSetConnectAttr changes to their values at the connect.
+    void resetConnectionAttributes();
+
     // Return a Base64 encoded string of "user:password".
     std::string buildCredentialsString() const;
 
@@ -108,6 +115,12 @@ private:
     void verifyConnection();
 
 private:
+    // The values of the attributes that SQLSetConnectAttr changes, at the end of the connect. They include the
+    // attributes that the application set before the connect. A reset restores these values, not the defaults: on a
+    // pool hit, unixODBC does not send the pre-connect attributes of the next user to the driver.
+    std::string database_at_connect;
+    SQLUINTEGER metadata_id_at_connect = SQL_FALSE;
+
     std::unordered_map<SQLHANDLE, std::shared_ptr<Descriptor>> descriptors;
     std::unordered_map<SQLHANDLE, std::shared_ptr<Statement>> statements;
 };

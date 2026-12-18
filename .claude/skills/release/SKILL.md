@@ -3,15 +3,15 @@ name: release
 description: >
   Drive a release of the ClickHouse ODBC driver (`ClickHouse/clickhouse-odbc`)
   end to end: collect the changes since the last release, propose the version,
-  open the version-bump PR, write the release notes, create the draft GitHub
-  Release on the tested commit, watch the Linux, macOS and Windows signing
+  write the release notes, open the PR with the version bump and the
+  `CHANGELOG.md` entry, create the draft GitHub Release on the tested commit, watch the Linux, macOS and Windows signing
   builds that attach the assets, check the assets, and check the follow-ups
   (docs sync, the Homebrew bump). Also covers BETA prereleases
   (`v1.7.0-beta.1`), which are candidates for their final release (`v1.7.0`).
   Use this skill when the task is to "release", "cut a release", "prepare the
   next release", "publish a new version", "ship" the driver, or to make a BETA.
   The agent pauses at the human gates: the version, the review of the notes,
-  the bump PR approval and merge, and the publish.
+  the approval and merge of the PR, and the publish.
 ---
 
 # Releasing the ClickHouse ODBC driver
@@ -44,9 +44,20 @@ This skill is the source of truth for the release process of this repository.
   and the maintainers cannot bypass it (`current_user_can_bypass: never`).
   Treat a published tag as permanent. A tag on the wrong commit needs a new
   version or a new BETA number.
-- **No changelog file.** The release notes exist only in the GitHub Release.
-  `packaging/Changelog.txt` and `packaging/debian/changelog` are not maintained.
-  Do not change them.
+- **`CHANGELOG.md`.** It has one entry for each final release, newest first.
+  The entry is the text of the GitHub Release without the section
+  `### Changes since <last_beta>:`, under the heading
+  `## [<tag>](https://github.com/ClickHouse/clickhouse-odbc/releases/tag/<tag>) - <YYYY-MM-DD>`.
+  The release PR of a final release adds the entry (see
+  [Step 5](#step-5--open-the-pr)), so that the reviewer approves the notes and
+  the version together. Then the body of the GitHub Release comes from the
+  file. Other PRs do not change the file, and there is no "Unreleased"
+  section.
+  - BETAs get no entry. Their notes exist only in their GitHub Release.
+  - The section `### Changes since <last_beta>:` is only in the GitHub Release:
+    it helps the testers of the BETA, but the file has no BETAs.
+  - `packaging/Changelog.txt` and `packaging/debian/changelog` are not
+    maintained. Do not change them.
 - **Assets.** Publishing a release starts three workflows. Each has a `publish`
   job that attaches assets to the release. `X.Y.Z` is the version; a BETA has
   `X.Y.Z-beta.N` in the Windows file names and in the tarballs.
@@ -71,18 +82,21 @@ This skill is the source of truth for the release process of this repository.
 - **`master` rules.**
   - A PR needs one approval from another maintainer. The approval must come
     after the last push.
-  - A push to the PR dismisses the approvals. So do not push to the bump PR
-    after it is approved.
+  - A push to the PR dismisses the approvals. So do not push to the bump PR or
+    the release PR after it is approved.
   - The organization workflow `ai-gate-required.yml` must pass. Bump PRs get an
-    approval from `security-ai-gate-reviewer` (see #613).
+    approval from `security-ai-gate-reviewer` (see #613). It also approved
+    #786, which changed only `CHANGELOG.md`.
 
 ## Who does what
 
 The agent does the work. The human decides at four gates:
 
 1. The version number, and whether a BETA comes first.
-2. The review of the release notes.
-3. The approval and merge of the bump PR. Another maintainer approves.
+2. The review of the release notes. For a final release, the reviewer of the
+   release PR also reviews them in `CHANGELOG.md`.
+3. The approval and merge of the bump PR or the release PR. Another maintainer
+   approves.
 4. The publish.
 
 The agent never does these things:
@@ -97,16 +111,19 @@ The agent never does these things:
 
 ## The three kinds of release
 
-| Kind | Tag | Bump PR | Target commit |
+| Kind | Tag | PR | Target commit |
 |---|---|---|---|
-| First BETA of a version | `v1.7.0-beta.1` | yes | the merge commit of the bump PR |
-| Next BETA (fixes after a BETA) | `v1.7.0-beta.2` | no, `VERSION` is `1.7.0` already | `origin/$branch` at Step 2 |
-| Final release | `v1.7.0` | only when no BETA came before | the commit of the last BETA, else the merge commit of the bump PR |
+| First BETA of a version | `v1.7.0-beta.1` | the bump PR: the `VERSION` line only | the merge commit of the bump PR |
+| Next BETA (fixes after a BETA) | `v1.7.0-beta.2` | none, `VERSION` is `1.7.0` already | `origin/$branch` at Step 2 |
+| Final release | `v1.7.0` | the release PR: the `CHANGELOG.md` entry, and the `VERSION` line when no BETA came before | the merge commit of the release PR |
 
-A final release after BETAs uses the commit of the last BETA: that commit is
-the one that users tested. If fixes are needed, they go to `master` and into a
-next BETA first. If the human wants the final release from a later commit, say
-that this commit was not tested as a BETA, and wait for an explicit OK.
+A final release after BETAs must have the code of the last BETA: that code is
+the one that users tested. The release PR adds only the `CHANGELOG.md` entry,
+so its merge commit has the same code, if no other PR merged to `master` after
+the last BETA. Step 7 checks this. If fixes are needed, they go to `master` and
+into a next BETA first. If code changed after the last BETA and the human wants
+the final release anyway, say that this code was not tested as a BETA, and wait
+for an explicit OK.
 
 ## The state file
 
@@ -132,8 +149,8 @@ state="$(git rev-parse --path-format=absolute --git-common-dir)/odbc-release.env
 | `base` | Step 2 | the commit of `origin/$branch` when the changes were collected |
 | `ver` | Step 3 | the approved version, `MAJOR.MINOR.PATCH` |
 | `tag` | Step 3 | the tag of this release: `v$ver` or `v$ver-beta.<N>` |
-| `pr` | Step 4 | the number of the bump PR (empty when there is no bump) |
-| `notes` | Step 5 | the path of the notes file |
+| `notes` | Step 4 | the path of the notes file (Step 7 sets it to the release body from `CHANGELOG.md` for a final release) |
+| `pr` | Step 5 | the number of the bump PR or the release PR (empty for a next BETA) |
 | `sha` | Step 7 | the target commit of the release |
 
 ## Step 1 — Preflight
@@ -207,7 +224,7 @@ done
   numbers needs a choice. Add both cases to the open questions.
 - For a next BETA or a final release after BETAs, also list the commits since
   the last BETA: `git log --first-parent --format='%h %s' "$last_beta..$base"`.
-  They go into the "Changes since" list of Step 5.
+  They go into the "Changes since" list of Step 4.
 
 For each PR, read the title, the body, the author and the issues it closes:
 
@@ -256,43 +273,13 @@ printf '%s=%q\n' ver "$ver" tag "$tag" >> "$state"
 
 If a check prints `STOP`, do not continue. Tell the human.
 
-## Step 4 — Open the bump PR
-
-Check whether `$branch` has the version already:
-
-```bash
-. "$state"; : "${ver:?}" "${branch:?}"
-git show "origin/$branch:CMakeLists.txt" | grep -E '^    VERSION '
-```
-
-If it shows `VERSION $ver`, there is no bump: write `pr=` to the state file and
-go to Step 5. Otherwise open the bump PR. The bump changes only the `VERSION`
-line. The commit message is `Bump version`. Use a clean worktree. If
-`git status --porcelain` shows changes, make a new worktree from
-`origin/$branch` and work there.
-
-```bash
-test -z "$(git status --porcelain)" || echo "STOP: the worktree has changes"
-git switch -c "bump-v$ver" "origin/$branch"
-perl -pi -e "s/^    VERSION [0-9.]+\$/    VERSION $ver/" CMakeLists.txt
-git diff --numstat                 # must be exactly: 1  1  CMakeLists.txt
-git diff -U0 | grep -E '^[-+] '    # the old and the new VERSION line
-git commit -m "Bump version" CMakeLists.txt
-git push -u origin "bump-v$ver"
-gh pr create --base "$branch" --head "bump-v$ver" \
-  --title "Bump version to v$ver" \
-  --body "Set the driver version in \`CMakeLists.txt\` to \`$ver\` for the next release."
-```
-
-- Add the attribution line that the session gives for PR bodies.
-- Write the PR number to the state file as `pr`.
-
-## Step 5 — Write the notes
+## Step 4 — Write the notes
 
 Write the notes to a file outside the repository, and write its path to the
 state file as `notes`. Use v1.5.4.20260708, v1.5.5.20260810 and v1.6.0.20261116
-as examples (`gh release view <tag> --json body -q .body`). Do not create the
-draft release yet: Step 7 creates it on the target commit.
+as examples (`gh release view <tag> --json body -q .body`, or their entries in
+`CHANGELOG.md`). Do not create the draft release yet: Step 7 creates it on the
+target commit.
 
 The notes have this format, in this order:
 
@@ -300,15 +287,23 @@ The notes have this format, in this order:
 2. One short paragraph about the main themes of the release.
 3. A `> [!IMPORTANT]` block, only if users must act or will see different
    behaviour. Keep it short.
-4. For a next BETA or a final release after BETAs: a section
-   `### Changes since <last_beta>:` with the changes from Step 2.
+4. For a next BETA only: a section `### Changes since <last_beta>:` with the
+   changes from Step 2. The testers of the BETA read it first. The same
+   changes are also in the sections of item 5.
 5. The sections `### New features:`, `### Fixed bugs:` and `### Other changes:`.
    Leave out an empty section. They cover all changes since `<prev>`.
 6. One bullet per change, written for users. End each bullet with the full
    GitHub URL. Link the issue if the PR fixes one, otherwise link the PR. Add
    `(thanks @handle)` after the URL for an external contributor.
-7. The last line:
+7. For a final release after BETAs: the section
+   `### Changes since <last_beta>:` with the changes from Step 2, after the
+   sections of item 5. Most users of a final release did not use the BETA, so
+   the section comes last (v1.7.0 did this). It goes only into the GitHub
+   Release, not into `CHANGELOG.md`.
+8. The last line:
    `**Full Changelog**: https://github.com/ClickHouse/clickhouse-odbc/compare/<prev>...<tag>`
+
+The file has no `##` heading: Step 5 adds the heading in `CHANGELOG.md`.
 
 Rules for the notes:
 
@@ -326,22 +321,88 @@ Rules for the notes:
   - the Windows file version changes from `1.6.0.10492` to `1.7.0.0`;
   - the tags change from `vX.Y.Z.YYYYMMDD` to `vX.Y.Z`.
 
+## Step 5 — Open the PR
+
+Show the notes to the human first (gate 2), and change them as the human asks.
+Then open the PR of the release:
+
+| Kind | PR | Changes |
+|---|---|---|
+| First BETA | the bump PR, `Bump version to v$ver` | the `VERSION` line |
+| Next BETA | none: write `pr=` to the state file and go to Step 6 | — |
+| Final release | the release PR, `Release v$ver` | the `CHANGELOG.md` entry, and the `VERSION` line if `$branch` does not have `$ver` yet |
+
+Check whether `$branch` has the version already:
+
+```bash
+. "$state"; : "${ver:?}" "${tag:?}" "${branch:?}" "${kind:?}" "${notes:?}"
+git show "origin/$branch:CMakeLists.txt" | grep -E '^    VERSION '
+```
+
+Use a clean worktree. If `git status --porcelain` shows changes, make a new
+worktree from `origin/$branch` and work there.
+
+```bash
+test -z "$(git status --porcelain)" || echo "STOP: the worktree has changes"
+if [ "$kind" = beta ]; then pr_branch="bump-v$ver"; else pr_branch="release-v$ver"; fi
+git switch -c "$pr_branch" "origin/$branch"
+perl -pi -e "s/^    VERSION [0-9.]+\$/    VERSION $ver/" CMakeLists.txt   # no change when the version is there
+```
+
+**A BETA:** commit the `VERSION` line only.
+
+```bash
+git diff --numstat                 # must be exactly: 1  1  CMakeLists.txt
+git diff -U0 | grep -E '^[-+] '    # the old and the new VERSION line
+git commit -m "Bump version" CMakeLists.txt
+git push -u origin "$pr_branch"
+gh pr create --base "$branch" --head "$pr_branch" \
+  --title "Bump version to v$ver" \
+  --body "Set the driver version in \`CMakeLists.txt\` to \`$ver\` for the next release."
+```
+
+**A final release:** add the entry on top of `CHANGELOG.md`, right before the
+first `## [` heading. The script leaves out the section
+`### Changes since <last_beta>:`. The date is the planned day of the publish:
+
+```bash
+day=$(date +%F)    # or the planned day of the publish
+python3 -I .claude/skills/release/scripts/changelog.py add "$tag" "$day" "$notes"
+git diff --stat                    # CHANGELOG.md, and CMakeLists.txt only if the version changed
+git commit -m "Release v$ver" CHANGELOG.md CMakeLists.txt
+git push -u origin "$pr_branch"
+gh pr create --base "$branch" --head "$pr_branch" \
+  --title "Release v$ver" \
+  --body "Add the release notes of \`$tag\` to \`CHANGELOG.md\`. The GitHub Release gets this text."
+```
+
+For a final release, the PR body also says whether the `VERSION` line
+changes. After BETAs, it also has the section `### Changes since <last_beta>:`,
+so that the reviewer sees the full release body.
+
+- Add the attribution line that the session gives for PR bodies.
+- Write the PR number to the state file as `pr`.
+- The `CHANGELOG.md` entry is now the source of the notes. A change of the
+  notes after this point is a change of the PR. Do not push after the approval.
+- If the publish comes on another day than the date in the heading, fix the
+  date in a later PR. Do not push to the approved PR.
+
 ## Step 6 — Report and wait (gates 2 and 3)
 
 Report to the human:
 
-- The version, the tag, and the bump PR URL (if there is a bump).
+- The version, the tag, and the PR URL (if there is a PR).
 - The release notes, in full in the report.
 - The left-out PRs, each with a one-line reason.
 - The open questions, for example fixed issues that are still open, commits with
   no PR, unclear wording, or a doubtful contributor.
 
-Change the notes file as the human asks. No draft release exists yet, so nobody
+Change the notes as the human asks: in the notes file, and for a final release
+also in the PR (before the approval). No draft release exists yet, so nobody
 can publish too early.
 
-If there is a bump PR, wait. Another maintainer approves it, and the human
-merges it. Do not push to the bump PR after the approval: the push dismisses
-it.
+If there is a PR, wait. Another maintainer approves it, and the human merges
+it. Do not push to the PR after the approval: the push dismisses it.
 
 ## Step 7 — Create the draft on the target commit
 
@@ -350,14 +411,12 @@ and write it to the state file as `sha`:
 
 ```bash
 . "$state"; : "${ver:?}" "${tag:?}" "${base:?}" "${notes:?}" "${kind:?}"
-if [ -n "${pr:-}" ]; then          # a bump PR: its merge commit
+if [ -n "${pr:-}" ]; then          # a bump PR or a release PR: its merge commit
   sha=$(gh pr view "$pr" --json state,mergeCommit -q 'select(.state == "MERGED") | .mergeCommit.oid')
-elif [ "$kind" = beta ]; then      # a next BETA: the commit of Step 2
+else                               # a next BETA: the commit of Step 2
   sha=$base
-else                               # a final release after BETAs: the commit of the last BETA
-  sha=$(git rev-parse "${last_beta:?}^{commit}")
 fi
-: "${sha:?no target commit: the bump PR is not merged, or the gh call failed (retry it)}"
+: "${sha:?no target commit: the PR is not merged, or the gh call failed (retry it)}"
 printf '%s=%q\n' sha "$sha" >> "$state"
 ```
 
@@ -372,14 +431,42 @@ gh run list --commit "$sha" --event push \
   --json databaseId,workflowName,status,conclusion --jq '.[] | "\(.databaseId) \(.workflowName) \(.status) \(.conclusion)"'
 ```
 
-- If `git log` shows PRs other than the bump, collect them as in Step 2. Add the
-  ones that users see to the notes, and tell the human.
+- If `git log` shows PRs other than the PR of Step 5, collect them as in Step 2,
+  and tell the human.
+  - A BETA: add the ones that users see to the notes file.
+  - A final release: they are not in the `CHANGELOG.md` entry. Stop. The human
+    chooses: a next BETA with them, or a fix of the entry in a new PR.
 - If the tag exists, stop and tell the human. GitHub would publish the existing
   tag, not the target commit.
 - Wait until the push CI of the target commit has finished: Linux, macOS,
   Windows, Sanitizer and Coverage (`gh run watch <id> --exit-status`, in the
   background). If a run fails, stop and tell the human. A release from this
   commit would be public with a permanent tag and without some assets.
+
+**A final release after BETAs:** check that the target has the code of the last
+BETA. Only `CHANGELOG.md` can differ:
+
+```bash
+git diff --name-only "${last_beta:?}" "$sha"    # must show CHANGELOG.md only
+```
+
+If other files differ, stop and tell the human which ones. That code was not
+tested as a BETA (see [The three kinds of release](#the-three-kinds-of-release)).
+
+**A final release:** make the release body from the `CHANGELOG.md` entry of the
+target, not from the notes file. Then the release has the text that the
+reviewer approved. The script puts the section `### Changes since <last_beta>:`
+of the notes file back, after the last `###` section and before the
+`**Full Changelog**` line. Show the difference to the notes file to the human,
+if there is one:
+
+```bash
+git show "$sha:CHANGELOG.md" \
+  | python3 -I .claude/skills/release/scripts/changelog.py body "$tag" "$notes" > "$notes.release" \
+  || echo "STOP: no entry for $tag"
+diff "$notes" "$notes.release"
+notes="$notes.release"; printf '%s=%q\n' notes "$notes" >> "$state"
+```
 
 When all checks pass, create the draft and check its target. For a BETA, add
 `--prerelease` and use the title `$tag BETA`:
@@ -517,11 +604,14 @@ gh pr checks <n> --repo Homebrew/homebrew-core
   removes a dependency, or moves or deletes a patched file, breaks the
   automatic bump. Report the cause to the human. The formula then needs a
   manual update in `Homebrew/homebrew-core`.
-- Known state on 2026-12-11: the formula is still at 1.5.5.20260810. The bump to
-  1.6.0.20261116 (Homebrew/homebrew-core#325857) failed and went stale. The
-  formula patches `cmake/linux/default_libs.cmake`, which #591 deleted. It also
-  depends on `icu4c@79` and `poco`, which #771 and #598 removed. Check whether
-  the formula has changed since.
+- Known state on 2026-12-15: the formula is at 1.6.0.20261116 (updated on
+  2026-12-12, after the automatic bump Homebrew/homebrew-core#325857 failed).
+  It replaces `add_subdirectory (contrib EXCLUDE_FROM_ALL)` in `CMakeLists.txt`
+  with its own targets for the system libraries, so `contrib/CMakeLists.txt`
+  does not run. A new `add_contrib` there is then missing in the Homebrew build:
+  1.7.0 added `clickhouse-lexer` (#780), which `driver/CMakeLists.txt` links as
+  `ch_contrib::clickhouse_lexer`. The formula also still depends on `icu4c@79`,
+  which #771 removed. Check whether the formula has changed since.
 
 ### Final report
 
@@ -536,7 +626,7 @@ When the release is complete, move the state file to `odbc-release.env.old`.
 ## BETA prereleases
 
 A BETA is a candidate for its final release: `v1.7.0-beta.1`, then perhaps
-`v1.7.0-beta.2` with fixes, then `v1.7.0` from the commit of the last BETA.
+`v1.7.0-beta.2` with fixes, then `v1.7.0` with the code of the last BETA.
 
 - **Before 1.7.0,** a BETA had its own version number and was never promoted,
   for example 1.5.1.20251201 BETA before 1.5.2.20260217. The tags of that time
@@ -544,6 +634,9 @@ A BETA is a candidate for its final release: `v1.7.0-beta.1`, then perhaps
 - **Version and bump.** The first BETA of a version has the bump PR. The next
   BETAs and the final release use the same `VERSION`, with no bump (see
   [The three kinds of release](#the-three-kinds-of-release)).
+- **No `CHANGELOG.md` entry.** A BETA has its notes only in its GitHub Release.
+  The final release gets the entry, with all changes since the previous final
+  release.
 - **Number.** `<N>` starts at 1 and is the next free number. A number is never
   reused, also when a BETA failed.
 - **Title and notes.** The title is `v<ver>-beta.<N> BETA`. The notes start with
@@ -555,7 +648,7 @@ A BETA is a candidate for its final release: `v1.7.0-beta.1`, then perhaps
 - **Branch.** A BETA can come from another branch than `master`. 1.4.4.20251018
   came from `beta-1.4.4`. Ask the human for the branch in Step 1, and write it to
   the state file as `branch`. All steps then use `$branch`: the range in Step 2,
-  the base of the bump branch and of the bump PR in Step 4, and the target in
+  the base of the bump branch and of the bump PR in Step 5, and the target in
   Step 7.
   - The push CI runs only on `master`. For another branch, start the workflows
     yourself in Step 1 and Step 7, and use those runs for the CI checks:
@@ -566,12 +659,14 @@ A BETA is a candidate for its final release: `v1.7.0-beta.1`, then perhaps
     ```
 - **Publish as a prerelease.** Create the draft with `--prerelease` and publish it
   with `--prerelease`. Never pass `--latest`.
-- **Two runs for each workflow.** Publishing a prerelease fires two events,
-  `published` and `prereleased`. Each asset workflow starts twice, and its
-  concurrency group cancels one of the two runs (see the comment in
-  `Linux.yml`). In Step 9, watch only the run that is not `cancelled`. Never
-  rerun the cancelled one: a rerun joins the same concurrency group and cancels
-  the run that builds the assets.
+- **One run or two for each workflow.** The asset workflows start on the
+  events `published` and `prereleased`, and the comment in `Linux.yml` says that
+  a prerelease fires both. For v1.7.0-beta.1 (a draft with `--prerelease`, then
+  `gh release edit --draft=false --prerelease`), GitHub fired only `edited` and
+  `published` (see the `debug` runs): each asset workflow ran once. If two runs
+  start, the concurrency group cancels one of them. In Step 9, watch only the
+  run that is not `cancelled`. Never rerun the cancelled one: a rerun joins the
+  same concurrency group and cancels the run that builds the assets.
 - **Docs sync.** `docs_sync.yml` skips prereleases, and also tags with a suffix.
   The docs check in Step 10 does not apply.
 - **Homebrew.** The livecheck regex of the formula (`^v?(\d+(?:\.\d+)+)$`) does
@@ -585,10 +680,10 @@ A BETA is a candidate for its final release: `v1.7.0-beta.1`, then perhaps
 1. Preflight: state file, kind and branch, `prev` (final), `last_beta`, CI of the HEAD commit, no draft, docs-sync secrets.
 2. `base` = `origin/$branch`. Collect the PRs in `prev..base` (and `last_beta..base`): commits with no PR, issues, external authors, users see it or not.
 3. Propose the version and the tag (`v<ver>` or `v<ver>-beta.<N>`) with a reason → **wait for OK**. Check the formats and that the tag does not exist.
-4. Bump PR only when `VERSION` is not `<ver>` yet: clean worktree, branch `bump-v<ver>`, only the `VERSION` line, `git commit CMakeLists.txt`, title `Bump version to v<ver>`.
-5. Notes in the v1.6.0 format, in a file (BETA block; "Changes since" after a BETA). No draft yet.
-6. Report the version, tag, notes, left-out PRs and questions → **human reviews the notes; another maintainer approves; human merges**.
-7. Target: bump merge commit, `base` (next BETA), or the last BETA (final). Check `VERSION`, the PRs since `base`, the tag, and the push CI → `gh release create <tag> --draft --target <sha>` (`--prerelease` for a BETA).
+4. Notes in the v1.6.0 format, in a file (BETA block; "Changes since": first in a next BETA, last in a final release after BETAs). No `##` heading. No draft yet.
+5. Show the notes → **human reviews**. Then the PR, from a clean worktree: first BETA → `bump-v<ver>`, `VERSION` line only, `Bump version to v<ver>`; next BETA → no PR; final → `release-v<ver>`, the `CHANGELOG.md` entry without "Changes since" (`scripts/changelog.py add`), and the `VERSION` line if needed, `Release v<ver>`.
+6. Report the version, tag, PR, notes, left-out PRs and questions → **another maintainer approves; human merges**. No push after the approval.
+7. Target: the merge commit of the PR, or `base` (next BETA). Check `VERSION`, the PRs since `base`, the tag, the push CI, and (final after BETAs) that only `CHANGELOG.md` differs from the last BETA. Final: the release body from the `CHANGELOG.md` entry, plus "Changes since" (`scripts/changelog.py body`) → `gh release create <tag> --draft --target <sha>` (`--prerelease` for a BETA).
 8. Check the tag and the target again → **human publishes** (or the agent, on an explicit "publish") → check that the tag is on the target.
 9. Watch Linux, macOS and Windows Sign Binaries. Check the four assets and the versions in them. On a flaky failure: `gh run rerun <id> --failed`. Never rerun a cancelled run.
 10. Final release: check the docs sync (the PR that names `<tag>`) and the Homebrew bump. Report what is still to do. Move the state file away.

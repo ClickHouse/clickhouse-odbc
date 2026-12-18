@@ -1,5 +1,6 @@
 #include "driver/utils/sql_encoding.h"
 #include "driver/utils/utils.h"
+#include "driver/connection.h"
 
 #include <gtest/gtest.h>
 
@@ -100,4 +101,48 @@ TEST(Escaping, ToSqlQuery)
     ASSERT_EQ(toSqlQueryValue(std::optional<uint32_t>{}), "NULL");
     ASSERT_EQ(toSqlQueryValue(std::optional<int64_t>{}), "NULL");
     ASSERT_EQ(toSqlQueryValue(std::optional<uint64_t>{}), "NULL");
+}
+
+TEST(MaskUrlPassword, MasksThePassword) {
+    ASSERT_EQ(maskUrlPassword("https://user:secret@localhost:8443/"), "https://user:******@localhost:8443/");
+    ASSERT_EQ(maskUrlPassword("http://user:secret@localhost:8123"), "http://user:******@localhost:8123");
+    ASSERT_EQ(maskUrlPassword("https://user:secret@host:8443/db?x=1#f"), "https://user:******@host:8443/db?x=1#f");
+    ASSERT_EQ(maskUrlPassword("HTTPS://user:secret@host"), "HTTPS://user:******@host");
+    ASSERT_EQ(maskUrlPassword("user:secret@host:8443"), "user:******@host:8443");
+    ASSERT_EQ(maskUrlPassword("https://:secret@host"), "https://:******@host");
+    ASSERT_EQ(maskUrlPassword("https://user:p%40ss@host"), "https://user:******@host");
+    // A ':' or an unencoded '@' in the password is masked too.
+    ASSERT_EQ(maskUrlPassword("https://user:se:cr@et@host/"), "https://user:******@host/");
+    ASSERT_EQ(maskUrlPassword("//user:secret@host/"), "//user:******@host/");
+    // Poco::URI takes the text before the first ':' as the scheme, also when it is not a valid one.
+    ASSERT_EQ(maskUrlPassword("1http://user:secret@host"), "1http://user:******@host");
+}
+
+TEST(MaskUrlPassword, KeepsAUrlWithoutPassword) {
+    ASSERT_EQ(maskUrlPassword(""), "");
+    ASSERT_EQ(maskUrlPassword("https://localhost:8443/"), "https://localhost:8443/");
+    ASSERT_EQ(maskUrlPassword("https://user@localhost:8443/"), "https://user@localhost:8443/");
+    ASSERT_EQ(maskUrlPassword("https://user:@localhost/"), "https://user:@localhost/");
+    // An '@' after the authority is not user info.
+    ASSERT_EQ(maskUrlPassword("https://host:8443/?user=a@b"), "https://host:8443/?user=a@b");
+    ASSERT_EQ(maskUrlPassword("https://host:8443/path@x"), "https://host:8443/path@x");
+    ASSERT_EQ(maskUrlPassword("https://host#a:b@c"), "https://host#a:b@c");
+    // "://" counts only at the start: here it is in a query parameter.
+    ASSERT_EQ(maskUrlPassword("?param_tag=build://revision:42@nightly"), "?param_tag=build://revision:42@nightly");
+    ASSERT_EQ(maskUrlPassword("/path?x=build://revision:42@nightly"), "/path?x=build://revision:42@nightly");
+}
+
+TEST(LoggableValue, MasksSecrets) {
+    ASSERT_EQ(loggableValue("PWD", "secret"), "******");
+    ASSERT_EQ(loggableValue("Password", "secret"), "******");
+    ASSERT_EQ(loggableValue("AccessToken", "secret"), "******");
+    ASSERT_EQ(loggableValue("Password", ""), "");
+    ASSERT_EQ(loggableValue("Url", "https://user:secret@localhost:8443/"), "https://user:******@localhost:8443/");
+    ASSERT_EQ(loggableValue("uRL", "https://user:secret@localhost:8443/"), "https://user:******@localhost:8443/");
+}
+
+TEST(LoggableValue, KeepsOtherValues) {
+    ASSERT_EQ(loggableValue("Url", "https://localhost:8443/?default_format=CSV"), "https://localhost:8443/?default_format=CSV");
+    ASSERT_EQ(loggableValue("Database", "default"), "default");
+    ASSERT_EQ(loggableValue("UID", "user"), "user");
 }

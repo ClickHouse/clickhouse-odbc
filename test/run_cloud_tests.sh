@@ -9,6 +9,9 @@
 # Usage, from the build directory: run_cloud_tests.sh <shards> <test program directory> <DSN>...
 set -uo pipefail
 
+# Turns on TLSHandshakeTest (driver/test/tls_handshake_it.cpp): the Cloud DSNs use https.
+export CH_ODBC_TEST_TLS_HANDSHAKE=1
+
 shards=$1
 bindir=$2
 shift 2

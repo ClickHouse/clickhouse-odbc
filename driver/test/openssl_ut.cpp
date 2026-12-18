@@ -349,6 +349,33 @@ TEST_P(BundledOpenSSLHandshake, RefusesACertificateOfAnotherHost) {
     ERR_clear_error();
 }
 
+TEST_P(BundledOpenSSLHandshake, PrefersTheHybridPostQuantumGroup) {
+    // The driver sets no TLS groups: curl sets them only for CURLOPT_SSL_EC_CURVES, and the driver does not set that
+    // option. So the driver offers the default groups of the bundled OpenSSL, and OpenSSL 3.5 puts the hybrid
+    // post-quantum group X25519MLKEM768 first in them. A Groups line in the OpenSSL configuration of the host replaces
+    // them, for the driver too. That is a choice of the host, so the client here selects the built-in default groups
+    // by name: "DEFAULT" and a new SSL_CTX both take TLS_DEFAULT_GROUP_LIST of contrib/openssl/ssl/t1_lib.c.
+    //
+    // The server accepts X25519MLKEM768 and the classical groups of the default list with the same preference (one
+    // tuple), and takes the first key share of the client that it accepts. So a client that sends a classical key share
+    // first gets that classical group. (A server that accepts only X25519MLKEM768 cannot show this: such a client gets
+    // X25519MLKEM768 from it too, after a HelloRetryRequest.)
+    if (GetParam() != TLS1_3_VERSION)
+        GTEST_SKIP() << "TLS 1.2 has no hybrid groups";
+    Connection connection;
+    ASSERT_TRUE(connect(connection, TLS1_3_VERSION, certificate.get(), key.get(), host_name)) << openSSLErrors();
+    ASSERT_TRUE(SSL_set1_groups_list(
+        connection.server.get(), "X25519:secp256r1:X448:secp384r1:secp521r1:ffdhe2048:ffdhe3072:X25519MLKEM768"))
+        << openSSLErrors();
+    // With ServerPreference (an Options line of the OpenSSL configuration), the server would select by its own list.
+    SSL_clear_options(connection.server.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+    ASSERT_TRUE(SSL_set1_groups_list(connection.client.get(), "DEFAULT")) << openSSLErrors();
+    ASSERT_TRUE(handshake(connection.client.get(), connection.server.get())) << openSSLErrors();
+    // OpenSSL compares group names without case.
+    EXPECT_STRCASEEQ(SSL_get0_group_name(connection.client.get()), "X25519MLKEM768");
+    EXPECT_STRCASEEQ(SSL_get0_group_name(connection.server.get()), "X25519MLKEM768");
+}
+
 INSTANTIATE_TEST_SUITE_P(TLSVersions,
     BundledOpenSSLHandshake,
     ::testing::Values(TLS1_2_VERSION, TLS1_3_VERSION),
