@@ -282,16 +282,20 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
     // - does not send any other request again, and reports the error. The next request gets a new
     //   JWT. A proxy can remove the header from an error that came after the query started, so the
     //   driver cannot be sure that a query that writes data did not run.
+    //
     // If the server rejects the new JWT too, the driver forgets it as well, and does not send the
     // request a third time.
+    //
     // An authentication error with the header (also with an empty value) came after the server
     // started the query, e.g. when a materialized view writes to a remote server with a wrong
     // password. The driver reports the error, keeps the JWT, and does not send the request again,
     // because the query could run twice.
+    //
     // HTTP status 401 or 403 without the X-ClickHouse-Exception-Code header comes from another host,
     // e.g. a proxy, that rejected the JWT. The driver forgets the JWT, but does not send the request
     // again: it does not know if the query started.
     enum class JwtRejection { None, ByTheServer, WithoutExceptionCode };
+
     const auto jwt_rejection = [&] {
         if (!connection.oauth || response->getStatus() == 200 || response->hasHeader("X-ClickHouse-Query-Id"))
             return JwtRejection::None;
@@ -305,14 +309,17 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
     const auto rejection = jwt_rejection();
     if (rejection != JwtRejection::None) {
         connection.oauth->invalidateJWT();
+
         if (rejection == JwtRejection::WithoutExceptionCode) {
             LOG("HTTP status code " << response->getStatus() << " without an exception code of the server, e.g. from a proxy. The driver does not send the request again. The next request gets a new JWT.");
         }
         else if (isReadOnlyQuery(prepared_query) && !url_has_query_parameter) {
             LOG("The server rejected the ClickHouse JWT, sending the read again with a new one. Received error: " << response->maskCredentials(response->readAll(1 << 20)));
+
             request.url = request_url;
             request.headers.front() = connection.buildAuthorizationHeader();
             send_request();
+
             if (jwt_rejection() != JwtRejection::None) {
                 connection.oauth->invalidateJWT();
                 LOG("The new ClickHouse JWT was rejected too. The driver does not send the request again. The next request gets a new JWT.");

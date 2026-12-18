@@ -378,20 +378,25 @@ std::string HttpResponse::getRedirectUrl() const {
 std::string HttpResponse::maskCredentials(std::string text) const {
     static constexpr std::string_view authorization = "authorization:";
     static constexpr std::string_view mask = "******";
+
     for (const auto & header : request.headers) {
         if (header.size() <= authorization.size() || toLower(std::string_view(header).substr(0, authorization.size())) != authorization)
             continue;
+
         // "Bearer <token>" or "Basic <credentials>": the credential is the text after the scheme.
         auto credential = trim(std::string_view(header).substr(authorization.size()));
         const auto space = credential.find(' ');
         if (space == std::string_view::npos)
             continue;
+
         credential = trim(credential.substr(space + 1));
         if (credential.empty())
             continue;
+
         for (auto pos = text.find(credential); pos != std::string::npos; pos = text.find(credential, pos + mask.size()))
             text.replace(pos, credential.size(), mask);
     }
+
     return text;
 }
 

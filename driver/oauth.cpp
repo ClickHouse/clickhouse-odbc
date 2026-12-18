@@ -66,25 +66,30 @@ std::string toLower(std::string value) {
 bool isIPv4Loopback(const std::string & host) {
     int octets = 0;
     std::size_t i = 0;
+
     while (i < host.size()) {
         const auto first_digit = i;
         std::size_t digits = 0;
         unsigned value = 0;
         for (; i < host.size() && host[i] >= '0' && host[i] <= '9' && digits < 3; ++i, ++digits)
             value = value * 10 + static_cast<unsigned>(host[i] - '0');
+
         if (digits == 0 || value > 255 || (octets == 0 && value != 127))
             return false;
         if (digits > 1 && host[first_digit] == '0')
             return false;
+
         ++octets;
         if (i == host.size())
             break;
         if (host[i] != '.' || octets == 4)
             return false;
+
         ++i;
         if (i == host.size())
             return false;
     }
+
     return (octets == 4);
 }
 
@@ -97,10 +102,12 @@ public:
         skipWhitespace();
         if (peek() != '{')
             fail("an object was expected");
+
         readObject(1, &members);
         skipWhitespace();
         if (pos != text.size())
             fail("unexpected data after the object");
+
         return members;
     }
 
@@ -162,22 +169,26 @@ private:
     void readObject(int depth, std::map<std::string, JsonValue> * members) {
         if (depth > max_depth)
             fail("too deeply nested");
+
         expect('{');
         skipWhitespace();
         if (peek() == '}') {
             ++pos;
             return;
         }
+
         for (;;) {
             skipWhitespace();
             if (peek() != '"')
                 fail("a member name was expected");
             auto name = readString();
+
             skipWhitespace();
             expect(':');
             auto value = readValue(depth);
             if (members && !members->emplace(std::move(name), std::move(value)).second)
                 fail("duplicate member name");
+
             skipWhitespace();
             if (peek() == ',') {
                 ++pos;
@@ -191,12 +202,14 @@ private:
     void readArray(int depth) {
         if (depth > max_depth)
             fail("too deeply nested");
+
         expect('[');
         skipWhitespace();
         if (peek() == ']') {
             ++pos;
             return;
         }
+
         for (;;) {
             readValue(depth);
             skipWhitespace();
@@ -212,6 +225,7 @@ private:
     unsigned readHex4() {
         if (text.size() - pos < 4)
             fail("an escape sequence is incomplete");
+
         unsigned value = 0;
         for (int i = 0; i < 4; ++i) {
             const char ch = text[pos++];
@@ -225,6 +239,7 @@ private:
             else
                 fail("an escape sequence has an invalid hexadecimal digit");
         }
+
         return value;
     }
 
@@ -249,9 +264,11 @@ private:
     std::string readString() {
         expect('"');
         std::string out;
+
         for (;;) {
             if (pos >= text.size())
                 fail("a string is not terminated");
+
             const char ch = text[pos++];
             if (ch == '"')
                 return out;
@@ -261,8 +278,10 @@ private:
                 out += ch;
                 continue;
             }
+
             if (pos >= text.size())
                 fail("an escape sequence is incomplete");
+
             switch (text[pos++]) {
                 case '"':  out += '"';  break;
                 case '\\': out += '\\'; break;
@@ -302,17 +321,20 @@ private:
                 ++pos;
             return pos - first;
         };
+
         if (peek() == '-')
             ++pos;
         if (peek() == '0')
             ++pos;
         else if (digits() == 0)
             fail("a value was expected");
+
         if (peek() == '.') {
             ++pos;
             if (digits() == 0)
                 fail("a number has no digits after the decimal point");
         }
+
         if (peek() == 'e' || peek() == 'E') {
             ++pos;
             if (peek() == '+' || peek() == '-')
@@ -320,6 +342,7 @@ private:
             if (digits() == 0)
                 fail("a number has no digits in the exponent");
         }
+
         return std::string(text.substr(start, pos - start));
     }
 
@@ -412,8 +435,10 @@ bool isAllowedEndpointUrl(const std::string & url) {
         const Poco::URI uri(url);
         const auto scheme = toLower(uri.getScheme());
         const auto & host = uri.getHost();
+
         if (host.empty())
             return false;
+
         if (scheme == "https")
             return true;
         return (scheme == "http" && isLoopbackHost(host));
@@ -428,10 +453,12 @@ std::string loggableEndpointUrl(const std::string & url) {
         Poco::URI uri(url);
         if (uri.getHost().empty())
             return "******";
+
         uri.setUserInfo("");
         uri.setPath("");
         uri.setRawQuery("");
         uri.setFragment("");
+
         return uri.toString();
     }
     catch (const std::exception &) {
@@ -485,8 +512,10 @@ std::optional<std::int64_t> jwtExpiry(const std::string & jwt) {
     // classic locale reads whatever the locale of the application is.
     std::istringstream in(exp->second.text);
     in.imbue(std::locale::classic());
+
     double seconds = 0;
     in >> seconds;
+
     // 2^62 seconds are far after any date, and the value fits in std::int64_t.
     constexpr double max_seconds = 4611686018427387904.0;
     if (in.fail() || !in.eof() || !(seconds > 0 && seconds < max_seconds))
@@ -545,6 +574,7 @@ TokenProvider::Response TokenProvider::post(const std::string & endpoint, const 
     catch (const std::exception & ex) {
         throw std::runtime_error("Could not read the response of the " + endpoint + ": " + ex.what());
     }
+
     return {status, std::move(response_body)};
 }
 
@@ -591,6 +621,7 @@ bool TokenProvider::exchangeAccessToken(std::string & rejection) {
     else {
         LOG("OAuth: received a ClickHouse JWT without an 'exp' claim that the driver can read, it is used until the server rejects it");
     }
+
     return true;
 }
 

@@ -202,11 +202,13 @@ void Connection::connect(const std::string & connection_string) {
             oauth_settings.host = server;
             oauth_settings.access_token = oauth_access_token;
             oauth_settings.token_exchange_url = oauth_token_exchange_url;
+
             // The tokens are sent to other hosts than the server, so `SSLMode=allow` and the client
             // certificate are not used for them.
             oauth_settings.http.connection_timeout = connection_timeout;
             oauth_settings.http.timeout = timeout;
             oauth_settings.http.ca_location = caLocation;
+
             oauth = std::make_unique<OAuth::TokenProvider>(std::move(oauth_settings));
         }
 
