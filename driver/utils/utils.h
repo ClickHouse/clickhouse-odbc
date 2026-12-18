@@ -19,11 +19,13 @@
 #endif
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <deque>
 #include <functional>
 #include <initializer_list>
 #include <iomanip>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -35,6 +37,7 @@
 
 #define __STDC_WANT_LIB_EXT1__ 1
 
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 
@@ -237,6 +240,47 @@ inline std::string maskUrlPassword(const std::string & url) {
         return url;
 
     return url.substr(0, colon + 1) + "******" + url.substr(at);
+}
+
+// The form ##.##.#### that SQLGetInfo uses for SQL_DRIVER_VER and SQL_DBMS_VER: two digits for the major version,
+// two digits for the minor version and four digits for the release version, with leading zeros. A number that does
+// not fit its field is the largest number that fits (99 or 9999), so that the form keeps its fixed width.
+inline std::string toOdbcVersionForm(unsigned int major, unsigned int minor, unsigned int release) {
+    char form[16] = {};
+    std::snprintf(form, sizeof(form), "%02u.%02u.%04u", std::min(major, 99u), std::min(minor, 99u), std::min(release, 9999u));
+    return form;
+}
+
+// The SQL_DRIVER_VER value, for example "01.07.0000" for the version 1.7.0. When the form cannot show the whole
+// version, for example the BETA "1.7.0-beta.1", the version follows the form after a space.
+inline std::string toOdbcDriverVersion(unsigned int major, unsigned int minor, unsigned int patch, const std::string & version) {
+    auto result = toOdbcVersionForm(major, minor, patch);
+    const bool form_shows_the_version = (major <= 99 && minor <= 99 && patch <= 9999
+        && version == std::to_string(major) + '.' + std::to_string(minor) + '.' + std::to_string(patch));
+    if (!form_shows_the_version)
+        result += ' ' + version;
+    return result;
+}
+
+// The SQL_DBMS_VER value for a ClickHouse version, for example "26.11.0007 26.11.7.10" for "26.11.7.10": the form of
+// the leading digits of the first three parts of the version, then the version itself. A part that is missing, or
+// that does not start with a digit, is 0.
+inline std::string toOdbcDbmsVersion(const std::string & server_version) {
+    unsigned int numbers[3] = {0, 0, 0};
+    std::string_view rest = server_version;
+    for (auto & number : numbers) {
+        const auto dot = rest.find('.');
+        const auto part = rest.substr(0, dot);
+        const auto error = std::from_chars(part.data(), part.data() + part.size(), number).ec;
+        if (error == std::errc::result_out_of_range)
+            number = std::numeric_limits<unsigned int>::max();
+        else if (error != std::errc{})
+            number = 0;
+        if (dot == std::string_view::npos)
+            break;
+        rest.remove_prefix(dot + 1);
+    }
+    return toOdbcVersionForm(numbers[0], numbers[1], numbers[2]) + ' ' + server_version;
 }
 
 #define CASE_FALLTHROUGH(NAME) \

@@ -1,4 +1,5 @@
 import datetime
+import re
 from decimal import Decimal
 
 import pytest
@@ -106,4 +107,8 @@ class TestSanity:
         result = conn.query("SELECT version()")
         query_version, = list(result[0])
 
-        assert param_version == query_version
+        # The ODBC form ##.##.#### of the leading digits of the first three parts of the version, then the version
+        # itself. A number that does not fit its field is the largest number that fits, and a part that is missing is 0.
+        parts = (query_version.split(".") + ["", ""])[:3]
+        major, minor, release = (int(re.match(r"[0-9]*", part).group() or 0) for part in parts)
+        assert param_version == f"{min(major, 99):02}.{min(minor, 99):02}.{min(release, 9999):04} {query_version}"
