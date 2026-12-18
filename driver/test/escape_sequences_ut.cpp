@@ -408,6 +408,21 @@ TEST(EscapeSequencesCase, BraceInQuotedTextOrComment) {
         ASSERT_EQ(replaceEscapeSequences(query), query);
     }
 
-    // Only a comment follows the escape sequence in its text, so the escape is translated
-    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(x /* { */)} -- }\nFROM t"), "SELECT abs(x /* { */)\nFROM t");
+    // Only spaces and comments follow the escape sequence in its text, so the escape is translated, and they are
+    // kept: a line comment also hides the text after the '}' that ends the text
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(x /* { */)} -- }\nFROM t"), "SELECT abs(x /* { */) -- }\nFROM t");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(-2 /* { */)} -- } + 3"), "SELECT abs(-2 /* { */) -- } + 3");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(-2 /* { */)}  -- }\n+ 3"), "SELECT abs(-2 /* { */)  -- }\n+ 3");
+
+    // The text ends in a comment that is not closed in it, so the escape fails
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(-2 /* { */)} /* } */ + 3"), "SELECT {fn ABS(-2 /* { */)} /* } */ + 3");
+}
+
+TEST(EscapeSequencesCase, TupleIndexesInArguments) {
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(t.1)}"), "SELECT abs(t.1)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(\"t\".1 )}"), "SELECT abs(\"t\".1 )");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(`t`.1.2)}"), "SELECT abs(`t`.1.2)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT(t.a.1, SQL_BIGINT)}"), "SELECT CAST(t.a.1 AS Int64)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONVERT(t.1.a, SQL_BIGINT)}"), "SELECT CAST(t.1.a AS Int64)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(t.1.)}"), "SELECT {fn ABS(t.1.)}");
 }

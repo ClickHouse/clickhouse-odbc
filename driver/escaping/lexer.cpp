@@ -214,7 +214,8 @@ Token Lexer::NextToken() {
                 if (token.type == DB::TokenType::DollarSign)
                     return Token {Token::OTHER, literal};
 
-                // A name with dots (a.b, `t`.`c`) is one identifier. A dot must be followed by a name.
+                // A name with dots (a.b, `t`.`c`) or tuple indexes (t.1) is one identifier. A dot must be followed
+                // by a name or an index.
                 const char * name_end = token.end;
                 while (true) {
                     const DB::Token dot = source_->Next();
@@ -223,7 +224,8 @@ Token Lexer::NextToken() {
                         break;
                     }
                     const DB::Token part = source_->Next();
-                    if (!isNamePart(part) || isUnclosedHeredoc(part, source_->end)) {
+                    const bool is_part = isNamePart(part) || part.type == DB::TokenType::Number;
+                    if (!is_part || isUnclosedHeredoc(part, source_->end)) {
                         source_->pending = part;
                         return Token {Token::INVALID, StringView(token.begin, dot.end)};
                     }

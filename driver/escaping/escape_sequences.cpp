@@ -17,7 +17,8 @@ namespace {
 
 // forward declarations
 std::optional<std::string> processFunction(const StringView seq, Lexer & lex);
-std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexer & lex);
+/// Translates the escape sequence that starts at the next token. Sets escape_end, if given, to the end of its '}'.
+std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexer & lex, const char ** escape_end = nullptr);
 
 const std::map<const std::string, const std::string> fn_convert_map {
     {"SQL_TINYINT", "UInt8"},
@@ -470,7 +471,7 @@ std::optional<std::string> processClickHouseQueryParameter(Token name, const Str
     return result;
 }
 
-std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexer & lex) {
+std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexer & lex, const char ** escape_end) {
     std::string result;
 
     if (!lex.Match(Token::LCURLY)) {
@@ -517,6 +518,8 @@ std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexe
 
             case Token::RCURLY:
                 // End of escape sequence
+                if (escape_end)
+                    *escape_end = tok.literal.data() + tok.literal.size();
                 return result;
 
             default:
@@ -538,12 +541,22 @@ std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexe
 
 std::optional<std::string> processEscapeSequences(const StringView seq) {
     Lexer lex(seq);
-    auto processed = processEscapeSequencesImpl(seq, lex);
-    // The escape sequence must end at the end of the text. Text after it means that the '}' that ends the
-    // text was not the end of the escape sequence, for example because a '{' is in a comment.
-    if (processed && lex.Peek().type != Token::EOS)
+    const char * escape_end = seq.data() + seq.size();
+    auto processed = processEscapeSequencesImpl(seq, lex, &escape_end);
+    if (!processed)
         return std::nullopt;
-    return processed;
+
+    // Text after the '}' of the escape sequence means that the '}' that ends the text was not the end of the
+    // escape sequence, for example because a '{' is in a comment. Only spaces and comments can follow, and they
+    // are kept as they are: a line comment can hide text that follows the text of the escape sequence.
+    const StringView rest(escape_end, seq.data() + seq.size());
+    Lexer rest_lex(rest);
+    rest_lex.SetEmitSpaces(true);
+    while (rest_lex.Match(Token::SPACE)) {
+    }
+    if (rest_lex.Peek().type != Token::EOS)
+        return std::nullopt;
+    return *processed + rest.to_string();
 }
 
 } // namespace

@@ -1164,6 +1164,13 @@ TEST_F(ScalarFunctionsTest, OperatorsAndQuotedTextInsideFunctionParameters) {
 
     // A ',' in an array literal does not end the argument
     ASSERT_EQ(query<SQLINTEGER>("SELECT {fn CONVERT([1, 2][2], SQL_INTEGER)}"), 2);
+
+    // A tuple index after a name
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(\"t\".1 )} FROM (SELECT tuple(-2) AS t)"), 2);
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(t.1)} FROM (SELECT tuple(-2) AS t)"), 2);
+
+    // A line comment that starts in the text of the escape sequence hides the rest of its line
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(-2 /* { */)} -- } + 3"), 2);
 }
 
 TEST_F(ScalarFunctionsTest, ComplexFunctionsWithPositionalParameters) {

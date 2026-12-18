@@ -52,6 +52,14 @@ TEST(LexerCase, ParseQuotedText) {
     ASSERT_EQ(tok.literal, "\"t\".`c`.d");
 }
 
+TEST(LexerCase, ParseTupleIndex) {
+    Lexer lex("\"t\".1.a.2)");
+    auto tok = lex.Consume();
+    ASSERT_EQ(tok.type, Token::IDENT);
+    ASSERT_EQ(tok.literal, "\"t\".1.a.2");
+    ASSERT_EQ(lex.Consume().type, Token::RPARENT);
+}
+
 TEST(LexerCase, ParseSquareBrackets) {
     Lexer lex("[1,2]");
     ASSERT_EQ(lex.Consume(Token::LSQUARE).literal, "[");
