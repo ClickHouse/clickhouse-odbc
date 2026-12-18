@@ -150,24 +150,12 @@ HTTPS:
 
 Renewal of the JWT:
 
-- A ClickHouse JWT is valid for about 5 minutes. The driver reads the `exp` claim of the JWT, and gets a new JWT before a request when the JWT expires in less than 30 seconds.
-- The driver does not check the signature of the JWT: the server does. The driver does not read the access token.
-- A JWT without an `exp` claim is used until the server rejects it.
+A ClickHouse JWT is valid for about 5 minutes. The driver gets a new one before it expires, and when the server rejects it, so the application does not need to renew it.
 
-When the server rejects the JWT before the query starts (for example, a JWT without an `exp` claim, a revoked JWT, or a clock that is not right), the driver forgets the JWT, and the next request gets a new one. The driver sends the request again, once, with a new JWT, only if all of these are true:
+If the server rejects the JWT of a query, and the query is read-only (e.g. `SELECT`, `SHOW`, `DESCRIBE`, `EXISTS`), it is automatically re-sent with a new JWT. Otherwise, the statement fails with SQLSTATE 28000: the driver cannot know if a write ran, so the application decides if it executes the statement again.
 
-- The query is a read: after white space and comments, its first word is `SELECT`, `SHOW`, `DESCRIBE`, `DESC` or `EXISTS`; it is one query (no second query after a `;` or `\G`); it has no `INTO OUTFILE`; and the lexer of the server finds no error in it (for example, a quote or a comment that is not closed). The driver reads the query with a copy of the lexer of the server, as for the parameter markers, so strings, quoted names, heredocs and comments count as the server reads them.
-- The URL, and the URL of each redirect, have no `query` parameter. The server puts the `query` parameter and the request body together into one query.
-
-Otherwise, the statement fails with SQLSTATE 28000. The driver does not know if a write ran, so it does not send the write again: the application decides if it executes the statement again. The driver also does not send a request again if:
-
-- the error came after the server started the query (the response has the `X-ClickHouse-Query-Id` header);
-- the response has HTTP status 401 or 403, but no exception code of the server (for example, from a proxy). The driver forgets the JWT;
-- the server rejects the new JWT too. The driver forgets that JWT too.
-
-A `SELECT` can have side effects, for example a table function or a dictionary that sends a request to another system. Such a query can run twice when the driver sends it again.
-
-The driver does not write the tokens to the driver log. In the text of the server that goes into the driver log or into an error message, the driver replaces the credentials of the request with `******`.
+> [!WARNING]
+> A read-only query can still have side effects, for example a table function or a dictionary that sends a request to another system. If a proxy between the driver and the server removes the `X-ClickHouse-Query-Id` header from error responses, such a query can run twice when the driver re-sends it.
 
 ### Connection pooling
 
