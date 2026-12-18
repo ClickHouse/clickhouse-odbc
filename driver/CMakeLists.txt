@@ -42,6 +42,7 @@ unset (WORKAROUND_ENABLE_NO_UNICODE_CHARS_IN_COLUMN_NAMES_IN_TESTS)
 add_library (${libname}-impl STATIC
     utils/type_parser.cpp
     utils/type_info.cpp
+    utils/read_only_query.cpp
 
     config/config.cpp
 
@@ -57,6 +58,7 @@ add_library (${libname}-impl STATIC
     connection.cpp
     descriptor.cpp
     http_client.cpp
+    oauth.cpp
     diagnostics.cpp
     driver.cpp
     environment.cpp
@@ -72,6 +74,7 @@ add_library (${libname}-impl STATIC
     utils/iostream_debug_helpers.h
     utils/object_pool.h
     utils/string_pool.h
+    utils/read_only_query.h
     utils/conversion.h
     utils/conversion_std.h
     utils/utf_convert.h
@@ -96,6 +99,7 @@ add_library (${libname}-impl STATIC
     descriptor.h
     diagnostics.h
     http_client.h
+    oauth.h
     driver.h
     environment.h
     exception.h

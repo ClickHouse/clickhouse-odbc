@@ -145,6 +145,8 @@ function (declare_odbc_test_targets libname UNICODE)
         buffer_filling_ut.cpp
         connection_string_ut.cpp
         connection_ut.cpp
+        oauth_ut.cpp
+        read_only_query_ut.cpp
         statement_parameter_binding_ut.cpp
         type_info_ut.cpp
         type_mapping_ut.cpp

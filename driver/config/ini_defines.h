@@ -36,6 +36,8 @@
 #define INI_SQL_COMPATIBILITY_SETTINGS "SQLCompatibilitySettings"
 #define INI_COMPRESSION     "Compression"
 #define INI_ACCESS_TOKEN    "AccessToken"
+#define INI_OAUTH_ACCESS_TOKEN       "OAuthAccessToken"
+#define INI_OAUTH_TOKEN_EXCHANGE_URL "OAuthTokenExchangeUrl"
 
 #if defined(UNICODE)
 #   define INI_DSN_DEFAULT          DSN_DEFAULT_UNICODE

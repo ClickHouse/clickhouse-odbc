@@ -17,9 +17,13 @@ std::string loggableValue(const std::string & key, const std::string & value) {
     if (
         Poco::UTF8::icompare(key, INI_PWD) == 0 ||
         Poco::UTF8::icompare(key, INI_PASSWORD) == 0 ||
-        Poco::UTF8::icompare(key, INI_ACCESS_TOKEN) == 0
+        Poco::UTF8::icompare(key, INI_ACCESS_TOKEN) == 0 ||
+        Poco::UTF8::icompare(key, INI_OAUTH_ACCESS_TOKEN) == 0
     ) {
         return (value.empty() ? "" : "******");
+    }
+    if (Poco::UTF8::icompare(key, INI_OAUTH_TOKEN_EXCHANGE_URL) == 0) {
+        return (value.empty() ? "" : OAuth::loggableEndpointUrl(value));
     }
     return value;
 }
@@ -192,14 +196,29 @@ void Connection::connect(const std::string & connection_string) {
     settings.private_key_file = privateKeyFile;
     session = std::make_shared<HttpSession>(std::move(settings));
 
-    if (verify_connection_early) {
-        try {
+    try {
+        if (!oauth_access_token.empty()) {
+            OAuth::Settings oauth_settings;
+            oauth_settings.host = server;
+            oauth_settings.access_token = oauth_access_token;
+            oauth_settings.token_exchange_url = oauth_token_exchange_url;
+
+            // The tokens are sent to other hosts than the server, so `SSLMode=allow` and the client
+            // certificate are not used for them.
+            oauth_settings.http.connection_timeout = connection_timeout;
+            oauth_settings.http.timeout = timeout;
+            oauth_settings.http.ca_location = caLocation;
+
+            oauth = std::make_unique<OAuth::TokenProvider>(std::move(oauth_settings));
+        }
+
+        if (verify_connection_early)
             verifyConnection();
-        }
-        catch (...) {
-            session.reset();
-            throw;
-        }
+    }
+    catch (...) {
+        oauth.reset();
+        session.reset();
+        throw;
     }
 }
 
@@ -227,6 +246,9 @@ void Connection::resetConfiguration() {
     database.clear();
     stringmaxlength = 0;
     access_token.clear();
+    oauth_access_token.clear();
+    oauth_token_exchange_url.clear();
+    oauth.reset();
 }
 
 void Connection::setConfiguration(const key_value_map_t & cs_fields, const key_value_map_t & dsn_fields) {
@@ -444,9 +466,25 @@ void Connection::setConfiguration(const key_value_map_t & cs_fields, const key_v
         }
         else if (Poco::UTF8::icompare(key, INI_ACCESS_TOKEN) == 0) {
             recognized_key = true;
-            valid_value = true;
+            // The token goes into the Authorization header: a control character, e.g. CR LF, could add a header.
+            valid_value = !OAuth::hasControlCharacter(value);
             if (valid_value) {
                 access_token = value;
+            }
+        }
+        else if (Poco::UTF8::icompare(key, INI_OAUTH_ACCESS_TOKEN) == 0) {
+            recognized_key = true;
+            // The token goes into the Authorization header: a control character, e.g. CR LF, could add a header.
+            valid_value = !OAuth::hasControlCharacter(value);
+            if (valid_value) {
+                oauth_access_token = value;
+            }
+        }
+        else if (Poco::UTF8::icompare(key, INI_OAUTH_TOKEN_EXCHANGE_URL) == 0) {
+            recognized_key = true;
+            valid_value = (value.empty() || OAuth::isAllowedEndpointUrl(value));
+            if (valid_value) {
+                oauth_token_exchange_url = value;
             }
         }
 
@@ -545,6 +583,13 @@ void Connection::setConfiguration(const key_value_map_t & cs_fields, const key_v
         }
     }
 
+    const bool oauth_configured = !oauth_access_token.empty();
+
+    // A ClickHouse Cloud service takes https only. With OAuth, the JWT must not go over http, so
+    // https is the default for the hosts of ClickHouse Cloud.
+    if (proto.empty() && port == 0 && oauth_configured && OAuth::cloudEndpointsForHost(server))
+        proto = "https";
+
     if (proto.empty()) {
         if (!sslmode.empty() || port == 443 || port == 8443)
             proto = "https";
@@ -584,6 +629,21 @@ void Connection::setConfiguration(const key_value_map_t & cs_fields, const key_v
 
     if (!access_token.empty() && !password.empty())
         LOG("Both AccessToken and Password are configured, AccessToken will be used and Password ignored");
+
+    // With OAuth, the JWT goes over https only, or over http to a loopback address (e.g. a local
+    // proxy, or a test server).
+    if (
+        oauth_configured &&
+        Poco::UTF8::icompare(proto, "https") != 0 &&
+        !(Poco::UTF8::icompare(proto, "http") == 0 && OAuth::isLoopbackHost(server))
+    )
+        throw std::runtime_error("OAuth needs https: set Proto=https, or use an https URL. Plain http is allowed only to a loopback address");
+
+    if (oauth_configured && !access_token.empty())
+        throw std::runtime_error("AccessToken cannot be used together with OAuthAccessToken");
+
+    if (oauth_configured && !password.empty())
+        LOG("Both OAuth and Password are configured, OAuth will be used and Password ignored");
 }
 
 void Connection::verifyConnection() {
@@ -609,6 +669,14 @@ std::string Connection::buildCredentialsString() const {
     base64_encoder << username << ":" << password;
     base64_encoder.close(); // close to flush before reading the value
     return user_password_base64.str();
+}
+
+std::string Connection::buildAuthorizationHeader() {
+    if (oauth)
+        return OAuth::bearerAuthorizationHeader(oauth->getJWT());
+    if (!access_token.empty())
+        return OAuth::bearerAuthorizationHeader(access_token);
+    return "Authorization: Basic " + buildCredentialsString();
 }
 
 std::string Connection::buildUserAgentString() const {
