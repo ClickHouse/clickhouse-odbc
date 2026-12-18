@@ -6,6 +6,8 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
+
 template <typename Base>
 class ClientTestBaseMixin
     : public Base
@@ -95,7 +97,7 @@ public:
 protected:
     virtual void SetUp() override {
         ODBC_CALL_ON_ENV_THROW(henv, SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &henv));
-        ODBC_CALL_ON_ENV_THROW(henv, SQLSetEnvAttr(henv, SQL_ATTR_ODBC_VERSION, (SQLPOINTER*)SQL_OV_ODBC3, 0));
+        ODBC_CALL_ON_ENV_THROW(henv, SQLSetEnvAttr(henv, SQL_ATTR_ODBC_VERSION, reinterpret_cast<SQLPOINTER>(static_cast<std::uintptr_t>(odbcVersion())), 0));
 
         ODBC_CALL_ON_ENV_THROW(henv, SQLAllocHandle(SQL_HANDLE_DBC, henv, &hdbc));
 
@@ -119,6 +121,19 @@ protected:
             ODBC_CALL_ON_ENV_THROW(henv, SQLFreeHandle(SQL_HANDLE_ENV, henv));
             henv = nullptr;
         }
+    }
+
+    // With connection pooling, this fixture is an ODBC 3.80 application: when a connection goes back to the pool,
+    // unixODBC sends SQL_ATTR_RESET_CONNECTION to the driver only if an ODBC 3.80 environment opened the connection.
+    // Without the reset, the attributes that a test sets (for example SQL_ATTR_CURRENT_CATALOG) stay on the connection
+    // for the next test.
+    static SQLINTEGER odbcVersion()
+    {
+#if defined(SQL_OV_ODBC3_80)
+        if (TestEnvironment::connectionPooling())
+            return SQL_OV_ODBC3_80;
+#endif
+        return SQL_OV_ODBC3;
     }
 
 protected:

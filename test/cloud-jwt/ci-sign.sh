@@ -30,8 +30,11 @@ verify() {
     printf '%s' "${1%.*}" | openssl dgst -sha256 -verify "$work/public.pem" -signature "$work/signature" > /dev/null
 }
 
-# The Cloud tests take up to 30 minutes, with a second run of a failed shard.
-token=$("$here/sign-jwt.sh" "$key" 2400)
+# The token must stay valid in each Cloud test step that uses it. On Linux and macOS, two steps
+# use it, one after the other (the ANSI driver with connection pooling, then the Unicode driver).
+# Each step takes up to 30 minutes (its `timeout-minutes`), with a second run of a failed shard.
+# 70 minutes = two such steps and 10 minutes more. Change it when the steps or their limits change.
+token=$("$here/sign-jwt.sh" "$key" 4200)
 echo "::add-mask::$token"
 expired_token=$("$here/sign-jwt.sh" "$key" -600)
 echo "::add-mask::$expired_token"

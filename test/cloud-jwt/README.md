@@ -2,7 +2,7 @@
 
 `driver/test/cloud_jwt_it.cpp` logs in to the Cloud test service with a JWT through the `AccessToken` connection attribute. CI signs a short-lived token on each run with a private key from a repo secret. The service trusts the token because a JWT provider on it checks the signature against the public keys in `jwks.json`.
 
-The tests run in the Cloud test step of the Linux, macOS and Windows workflows. They are skipped when the repo secret is not set, and on pull requests from forks.
+The tests run in the Cloud test steps of the Linux, macOS and Windows workflows: on Linux and macOS in the step of the ANSI driver (with connection pooling) and in the step of the Unicode driver, on Windows in the step with connection pooling. They are skipped when the repo secret is not set, and on pull requests from forks.
 
 ## Files
 
