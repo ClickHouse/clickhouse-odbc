@@ -2087,12 +2087,17 @@ namespace value_manip {
         using DestinationType = DataSourceType<DataSourceTypeId::DateTime64>;
 
         static inline void convert(const SourceType & src, DestinationType & dest) {
-            static constexpr SQLUINTEGER pow10[] = {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000};
+            static constexpr std::int64_t pow10[] = {1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000};
 
-            const auto secs = src.value / pow10[src.precision];
-            const auto fraction = std::abs(src.value % pow10[src.precision]);
+            // Round towards negative infinity, so that the fraction is never negative.
+            auto secs = src.value / pow10[src.precision];
+            auto ticks = src.value % pow10[src.precision];
+            if (ticks < 0) {
+                ticks += pow10[src.precision];
+                --secs;
+            }
 
-            if (secs < 0 || secs > std::numeric_limits<std::time_t>::max())
+            if (secs > std::numeric_limits<std::time_t>::max())
                 throw std::runtime_error("Cannot represent " + std::to_string(secs) + " seconds since the Unix epoch as SQL_TIMESTAMP_STRUCT");
 
             std::tm tm = {};
@@ -2110,7 +2115,7 @@ namespace value_manip {
             dest.value.hour = tm.tm_hour;
             dest.value.minute = tm.tm_min;
             dest.value.second = tm.tm_sec;
-            dest.value.fraction = fraction;
+            dest.value.fraction = ticks * (1000000000 / pow10[src.precision]); // In billionths of a second.
         }
     };
 
