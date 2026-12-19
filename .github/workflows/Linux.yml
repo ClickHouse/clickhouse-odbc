@@ -127,8 +127,10 @@ jobs:
 
     - name: Fetch the submodules
       # Not `submodules: true` of actions/checkout: it fetches them only once (see the script).
-      timeout-minutes: 20
+      timeout-minutes: 30
       working-directory: source
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
       run: bash .github/scripts/fetch-submodules.sh
 
     - name: Install dependencies - Common
