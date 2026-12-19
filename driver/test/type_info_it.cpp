@@ -380,6 +380,63 @@ TEST_F(TypeInfoTest, SQLGetTypeInfoResultSet)
     }
 }
 
+// Checks that SQLGetTypeInfo orders its rows by DATA_TYPE and then by how closely the type maps to that
+// ODBC SQL data type, and that the order is the same every time. Applications such as Power BI use the first
+// row of a DATA_TYPE: if it were FixedString or Array for SQL_VARCHAR, their casts would fail.
+TEST_F(TypeInfoTest, SQLGetTypeInfoOrder)
+{
+    using Row = std::pair<std::string, SQLSMALLINT>;
+
+    const auto get_type_info = [&](SQLSMALLINT type) {
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetTypeInfo(hstmt, type));
+        ResultSetReader reader{hstmt};
+        std::vector<Row> rows;
+        while (reader.fetch())
+            rows.emplace_back(reader.getData<std::string>("TYPE_NAME").value(),
+                              reader.getData<SQLSMALLINT>("DATA_TYPE").value());
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLFreeStmt(hstmt, SQL_CLOSE));
+        return rows;
+    };
+
+    // clang-format off
+    const std::vector<Row> expected = {
+        {"UUID",        SQL_GUID},
+        {"String",      SQL_WVARCHAR},
+        {"Bool",        SQL_BIT},
+        {"Int8",        SQL_TINYINT},
+        {"UInt8",       SQL_TINYINT},
+        {"Int64",       SQL_BIGINT},
+        {"UInt32",      SQL_BIGINT},
+        {"UInt64",      SQL_BIGINT},
+        {"Nothing",     SQL_TYPE_NULL},
+        {"Decimal",     SQL_DECIMAL},
+        {"Int32",       SQL_INTEGER},
+        {"Int16",       SQL_SMALLINT},
+        {"UInt16",      SQL_SMALLINT},
+        {"Float32",     SQL_REAL},
+        {"Float64",     SQL_DOUBLE},
+        {"String",      SQL_VARCHAR},
+        {"FixedString", SQL_VARCHAR},
+        {"Array",       SQL_VARCHAR},
+        {"Date32",      SQL_TYPE_DATE},
+        {"Date",        SQL_TYPE_DATE},
+        {"Time",        SQL_TYPE_TIME},
+        {"DateTime64",  SQL_TYPE_TIMESTAMP},
+        {"DateTime",    SQL_TYPE_TIMESTAMP},
+    };
+    // clang-format on
+
+    // The server runs the branches of the query in parallel, so a wrong order shows only in some runs.
+    for (int run = 0; run < 20; ++run) {
+        SCOPED_TRACE(testing::Message() << "run " << run);
+        ASSERT_EQ(get_type_info(SQL_ALL_TYPES), expected);
+
+        const auto varchar = get_type_info(SQL_VARCHAR);
+        ASSERT_FALSE(varchar.empty());
+        ASSERT_EQ(varchar.front().first, "String");
+    }
+}
+
 // Checks that the SQLColumns function returns a dataset
 // with column types as specified in the ODBC documentation.
 TEST_F(TypeInfoTest, SQLColumnTypeMapping)
