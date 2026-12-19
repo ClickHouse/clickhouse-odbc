@@ -533,6 +533,12 @@ std::string replaceEscapeSequences(const std::string & query) {
     std::string ret;
 
     while (p != end) {
+        // Braces in a string, a quoted name, a heredoc or a comment are data, not escapes.
+        if (const char * literal_end = FindLiteralEnd(query.c_str(), p, end)) {
+            p = literal_end;
+            continue;
+        }
+
         switch (*p) {
             case '{':
                 if (level == 0) {

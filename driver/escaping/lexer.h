@@ -57,6 +57,11 @@ struct Token {
     }
 };
 
+/// If a string literal, a quoted name, a heredoc or a comment starts at pos, returns the position
+/// after it, or nullptr if none starts there or it isn't closed. begin is the start of the text:
+/// a '$' right after a name character is part of the name, not the start of a heredoc.
+const char * FindLiteralEnd(const char * begin, const char * pos, const char * end);
+
 class Lexer {
 public:
     explicit Lexer(const StringView text);
