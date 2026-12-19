@@ -1877,7 +1877,13 @@ namespace value_manip {
             auto tmp_value = src.value;
             constexpr std::uint32_t dec_mult = 10;
 
-            while (tmp_value != 0 || dest.size() < src.scale) {
+            // A negative scale (allowed in SQL_NUMERIC_STRUCT) means the value is multiplied by 10^-scale.
+            if (src.scale < 0 && tmp_value != 0)
+                dest.append(static_cast<std::size_t>(-src.scale), '0');
+
+            const std::size_t scale = (src.scale > 0 ? static_cast<std::size_t>(src.scale) : 0);
+
+            while (tmp_value != 0 || dest.size() < scale) {
                 char next_dig = '0';
 
                 if (tmp_value != 0) {
@@ -1887,7 +1893,7 @@ namespace value_manip {
 
                 dest.push_back(next_dig);
 
-                if (dest.size() == src.scale)
+                if (scale > 0 && dest.size() == scale)
                     dest.push_back('.');
             }
 
@@ -2442,8 +2448,8 @@ namespace value_manip {
                 SQL_NUMERIC_STRUCT tmp_src_obj;
                 std::memcpy(&tmp_src_obj, &src_obj, sizeof(tmp_src_obj));
 
+                // The scale of the value is the one of the struct, not DecimalDigits (the scale of the SQL type).
                 tmp_src_obj.precision = src.precision;
-                tmp_src_obj.scale = src.scale;
 
                 ::value_manip::from_value<SourceType>::template to_value<DestinationType>::convert(tmp_src_obj, dest);
             }
