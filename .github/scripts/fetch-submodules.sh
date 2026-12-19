@@ -11,12 +11,13 @@
 # timeout-minutes of the step limits all the tries together.
 #
 # Environment:
-#   GITHUB_TOKEN  the token of the job (optional). GitHub limits clones with no credentials more.
+#   GITHUB_TOKEN  the token of the job (optional; used only in GitHub Actions, where the runner
+#                 hides it in the log). GitHub limits clones with no credentials more.
 set -euo pipefail
 
 # As actions/checkout does, git sends the token in a header. The header is in the environment of
 # git, so no config file gets it.
-if [[ -n ${GITHUB_TOKEN:-} ]]; then
+if [[ ${GITHUB_ACTIONS:-} == true && -n ${GITHUB_TOKEN:-} ]]; then
     basic=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 | tr -d '\n')
     echo "::add-mask::$basic"
     count=${GIT_CONFIG_COUNT:-0}
