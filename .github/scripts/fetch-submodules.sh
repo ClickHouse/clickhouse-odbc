@@ -11,8 +11,9 @@
 # timeout-minutes of the step limits all the tries together.
 #
 # Environment:
-#   GITHUB_TOKEN  the token of the job (optional; used only in GitHub Actions, where the runner
-#                 hides it in the log). GitHub limits clones with no credentials more.
+#   GITHUB_TOKEN    the token of the job (optional). GitHub limits clones with no credentials more.
+#   GITHUB_ACTIONS  the script sends the token only when this is `true`: only the Actions runner
+#                   hides it in the log.
 set -euo pipefail
 
 # As actions/checkout does, git sends the token in a header. The header is in the environment of
