@@ -61,7 +61,12 @@ jobs:
       uses: actions/checkout@v4
       with:
         path: source
-        submodules: true
+
+    - name: Fetch the submodules
+      # Not `submodules: true` of actions/checkout: it fetches them only once (see the script).
+      timeout-minutes: 20
+      working-directory: source
+      run: bash .github/scripts/fetch-submodules.sh
 
     - name: Install dependencies - Common
       timeout-minutes: 15
