@@ -52,7 +52,7 @@ Each release has these packages:
 - Linux x86_64, for UnixODBC: `clickhouse-odbc-linux-Clang-UnixODBC-Release.zip`.
 - macOS arm64, for UnixODBC: `clickhouse-odbc-macos-AppleClang-UnixODBC-Release.zip`.
 
-For a 32-bit application, build the driver from sources.
+For a 32-bit application on Windows, build the driver from sources. The build does not support other 32-bit platforms.
 
 CI tests the driver against the ClickHouse server versions in [`.github/clickhouse-versions.json`](.github/clickhouse-versions.json). For better compatibility, use ClickHouse server 24.11 or later. Older servers can have problems, for example with `Null` values and `Nullable` types, or with time zones in date and time conversions.
 
@@ -209,7 +209,7 @@ The general requirements for building the driver from sources are as follows:
   - Clang 18 and GCC 12 on Linux
   - Apple Clang (Xcode) on macOS
   - Microsoft Visual Studio 2022 on Windows
-- On macOS, the driver is built for macOS 13.4 and later by default. To build for a newer macOS, set `CMAKE_OSX_DEPLOYMENT_TARGET`, or the `MACOSX_DEPLOYMENT_TARGET` environment variable. An older target does not build: the C++ library of the macOS SDK has the floating-point `std::to_chars` only from macOS 13.3 or 13.4, depending on the SDK.
+- On macOS, the driver is built for macOS 13.4 and later by default. To build for a newer macOS, set `CMAKE_OSX_DEPLOYMENT_TARGET`, or the `MACOSX_DEPLOYMENT_TARGET` environment variable. A target before macOS 13.3 does not build, and 13.3 builds only with some SDKs: the C++ library of the macOS SDK has the floating-point `std::to_chars` from macOS 13.3 or 13.4, depending on the SDK.
 
 Additional requirements exist for each platform, which also depend on whether packaging and/or testing is performed.
 
@@ -436,7 +436,7 @@ cmake --build . --config RelWithDebInfo
 cmake --build . --config RelWithDebInfo --target package
 ```
 
-...and, optionally, run tests (note, that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
+...and, optionally, run tests (note, that the test targets exist only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
 
 ```sh
 cmake --build . --config RelWithDebInfo --target test
@@ -518,7 +518,7 @@ cmake --build . --config RelWithDebInfo
 cmake --build . --config RelWithDebInfo --target package
 ```
 
-...and, optionally, run tests (note, that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
+...and, optionally, run tests (note, that the test targets exist only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
 
 ```sh
 cmake --build . --config RelWithDebInfo --target run_tests
@@ -590,7 +590,7 @@ cmake3 --build . --config RelWithDebInfo
 cmake3 --build . --config RelWithDebInfo --target package
 ```
 
-...and, optionally, run tests (note, that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
+...and, optionally, run tests (note, that the test targets exist only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
 
 ```sh
 cmake3 --build . --config RelWithDebInfo --target test
@@ -651,7 +651,7 @@ cmake --build . --config RelWithDebInfo
 cmake --build . --config RelWithDebInfo --target package
 ```
 
-...and, optionally, run tests (note, that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
+...and, optionally, run tests (note, that the test targets exist only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
 
 ```sh
 cmake --build . --config RelWithDebInfo --target test
