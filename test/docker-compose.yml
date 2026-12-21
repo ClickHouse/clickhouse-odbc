@@ -1,6 +1,6 @@
 services:
     clickhouse:
-        image: 'docker.io/clickhouse/clickhouse-server:${CLICKHOUSE_VERSION-25.6-alpine}'
+        image: 'docker.io/clickhouse/clickhouse-server:${CLICKHOUSE_VERSION-26.3-alpine}'
         container_name: 'clickhouse-odbc-clickhouse-server'
         # The server runs with the default configuration of the image. With CLICKHOUSE_SKIP_USER_SETUP,
         # the entrypoint keeps the user `default` of the image's users.xml (no password, access from all
