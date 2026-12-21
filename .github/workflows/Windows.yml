@@ -166,7 +166,7 @@ jobs:
       # The server version does not change the build: only the jobs of the main version upload, so that
       # each artifact name is in the run once.
       if: ${{ matrix.clickhouse_version == fromJSON(needs.versions.outputs.main)[0] }}
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
           name: clickhouse-odbc-windows-${{ matrix.architecture }}-${{ matrix.build_type }}
           path: ${{ github.workspace }}/build/clickhouse-odbc-*
