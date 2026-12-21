@@ -129,12 +129,14 @@ parameters is available in the project's GitHub page
 - `Password`: The password associated with the specified username. If not provided, the driver connects without password
   authentication.
 - `Database`: The default database to use for the connection.
-- `Timeout`: The maximum time (in seconds) the driver waits for a server response before aborting the request.
+- `Timeout`: The time in seconds that the driver waits to connect to the server. It is also the time in seconds with no
+  data sent or received after which a request fails. The default is 30.
 - `ClientName`: A custom identifier sent to the ClickHouse server as part of the client metadata. Useful for tracing or
   distinguishing traffic from different applications. This parameter will be a part of the User-Agent header in the HTTP
   requests produced by the driver.
-- `Compression`: Enables or disables HTTP compression for request and response payloads. When enabled, it can reduce
-  bandwidth usage and improve performance for large result sets.
+- `Compression`: Enables or disables HTTP compression of the responses from ClickHouse to the driver. It is enabled by
+  default, and it can reduce bandwidth usage and improve performance for large result sets. The driver does not
+  compress the requests that it sends.
 - `SqlCompatibilitySettings`: Enables query settings that make ClickHouse behave more like a traditional relational
   database. This is useful when queries are generated automatically by third-party tools, for example, Power BI. These
   tools usually aren't aware of certain ClickHouse-specific behaviors and may produce queries that result in errors or

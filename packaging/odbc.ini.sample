@@ -61,8 +61,8 @@ Description = DSN (localhost) for ClickHouse ODBC Driver (ANSI)
 # Verify the connection and credentials during SQLConnect and similar calls, otherwise it is done when querying the data.
 # VerifyConnectionEarly = off
 #
-# Certificate verification method (for TLS/SSL connections), use `allow` to ignore self-signed and bad certificates.
-# Other values, including empty, enable strict verification.
+# Certificate verification method (for TLS/SSL connections), one of: allow, prefer, require. With allow, the driver checks
+# neither the certificate chain nor the host name. Empty, prefer and require enable strict verification.
 # SSLMode =
 #
 # Path to private key file (for TLS/SSL connections). On Windows: the subject common name of a certificate in the
@@ -84,8 +84,8 @@ Description = DSN (localhost) for ClickHouse ODBC Driver (ANSI)
 # Enable or disable the extended driver logging (enabled by default for Debug builds).
 # DriverLog = off
 #
-# Path to the extended driver log file: \temp\clickhouse-odbc-driver.log on Windows, /tmp/clickhouse-odbc-driver.log on Linux and macOS.
-# DriverLogFile = \temp\clickhouse-odbc-driver.log
+# Path to the extended driver log file: /tmp/clickhouse-odbc-driver.log on Linux and macOS, \temp\clickhouse-odbc-driver.log on Windows.
+# DriverLogFile = /tmp/clickhouse-odbc-driver.log
 #
 # Auto generate session_id required to use some features of CH (e.g. TEMPORARY TABLE).
 # AutoSessionId = off
