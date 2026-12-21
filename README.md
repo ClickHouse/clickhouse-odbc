@@ -48,7 +48,7 @@ Pre-built binary packages of the release versions of the driver available for th
 
 Each release has these packages:
 
-- Windows x64, for the MDAC/WDAC driver manager: the `.msi` installer, and `clickhouse-odbc-<version>-win64-manual-install.zip` for an installation without the installer.
+- Windows x64, for the MDAC/WDAC driver manager: the `.msi` installer, and (since 1.5.5) `clickhouse-odbc-<version>-win64-manual-install.zip` for an installation without the installer.
 - Linux x86_64, for UnixODBC: `clickhouse-odbc-linux-Clang-UnixODBC-Release.zip`.
 - macOS arm64, for UnixODBC: `clickhouse-odbc-macos-AppleClang-UnixODBC-Release.zip`.
 
@@ -437,13 +437,13 @@ cmake --build . --config RelWithDebInfo
 cmake --build . --config RelWithDebInfo --target package
 ```
 
-...and, optionally, run tests (note, that the test targets exist only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
+...and, optionally, run tests (note, that the tests are built only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
 
 ```sh
 ctest -C RelWithDebInfo --output-on-failure
 ```
 
-...or open the IDE and build `all`, `package`, and `test` targets manually from there:
+...or open the IDE and build the `ALL_BUILD`, `PACKAGE`, and `RUN_TESTS` projects manually from there:
 
 ```sh
 cmake --open .
@@ -519,13 +519,13 @@ cmake --build . --config RelWithDebInfo
 cmake --build . --config RelWithDebInfo --target package
 ```
 
-...and, optionally, run tests (note, that the test targets exist only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
+...and, optionally, run tests (note, that the tests are built only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
 
 ```sh
 ctest -C RelWithDebInfo --output-on-failure
 ```
 
-...or, if you configured the project with '-G Xcode' initially, open the IDE and build `all`, `package`, and `run_tests` targets manually from there:
+...or, if you configured the project with '-G Xcode' initially, open the IDE and build the `ALL_BUILD`, `PACKAGE`, and `RUN_TESTS` targets manually from there:
 
 ```sh
 cmake --open .
@@ -591,7 +591,7 @@ cmake3 --build . --config RelWithDebInfo
 cmake3 --build . --config RelWithDebInfo --target package
 ```
 
-...and, optionally, run tests (note, that the test targets exist only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
+...and, optionally, run tests (note, that the tests are built only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
 
 ```sh
 ctest3 -C RelWithDebInfo --output-on-failure
@@ -652,7 +652,7 @@ cmake --build . --config RelWithDebInfo
 cmake --build . --config RelWithDebInfo --target package
 ```
 
-...and, optionally, run tests (note, that the test targets exist only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
+...and, optionally, run tests (note, that the tests are built only when the generation step has `-DBUILD_TESTING=ON`, and that for non-unit tests, preconfigured driver and DSN entries must exist, that point to the binaries generated in this build folder):
 
 ```sh
 ctest -C RelWithDebInfo --output-on-failure
