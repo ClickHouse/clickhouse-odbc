@@ -152,7 +152,7 @@ Renewal of the JWT:
 
 A ClickHouse JWT is valid for about 5 minutes. The driver gets a new one before it expires, and when the server rejects it, so the application does not need to renew it.
 
-If the server rejects the JWT of a query, and the query is read-only (e.g. `SELECT`, `SHOW`, `DESCRIBE`, `EXISTS`), it is automatically re-sent with a new JWT. Otherwise, the statement fails with SQLSTATE 28000: the driver cannot know if a write ran, so the application decides if it executes the statement again.
+If the server rejects the JWT of a query that starts with `SELECT`, `SHOW`, `DESCRIBE`, `DESC` or `EXISTS`, the query is automatically re-sent once with a new JWT. This is not done if the query has `INTO OUTFILE` or a second statement, or if the URL has a `query` parameter. Other statements, e.g. `INSERT` or a query that starts with `WITH`, are not re-sent: the statement fails with SQLSTATE 28000, because the driver cannot know if a write ran, so the application decides if it executes the statement again. If the server rejects the new JWT too, the statement also fails with SQLSTATE 28000.
 
 > [!WARNING]
 > A read-only query can still have side effects, for example a table function or a dictionary that sends a request to another system. If a proxy between the driver and the server removes the `X-ClickHouse-Query-Id` header from error responses, such a query can run twice when the driver re-sends it.

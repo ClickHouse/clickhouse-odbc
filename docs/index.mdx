@@ -185,10 +185,12 @@ if `Url`, `Proto`, and `Port` do not set it. The driver does not follow a redire
 A ClickHouse JWT is valid for about 5 minutes. With `OAuthAccessToken`, the driver gets a new JWT before the JWT
 expires, and when the server rejects it. The application does not renew the JWT.
 
-When the server rejects the JWT of a read-only query, for example `SELECT`, `SHOW`, `DESCRIBE`, or `EXISTS`, the driver
-sends the query again with a new JWT. The driver does not send other statements again, because it cannot know if a
-write ran. Such a statement fails with SQLSTATE `28000`, and the application decides if it executes the statement
-again.
+When the server rejects the JWT of a query that starts with `SELECT`, `SHOW`, `DESCRIBE`, `DESC`, or `EXISTS`, the
+driver sends the query again one time, with a new JWT. The driver does not do this if the query has `INTO OUTFILE` or a
+second statement, or if the URL has a `query` parameter. The driver does not send other statements again, for example
+`INSERT` or a query that starts with `WITH`, because it cannot know if a write ran. Such a statement fails with SQLSTATE
+`28000`, and the application decides if it executes the statement again. If the server rejects the new JWT too, the
+statement also fails with SQLSTATE `28000`.
 
 <Warning>
 A read-only query can still have side effects, for example a table function or a dictionary that sends a request to
