@@ -372,7 +372,9 @@ TEST_P(TLSTest, Query) {
 #if defined(_WIN32)
     expectDriverOfThisBuild();
 #endif
-    execute("SYSTEM FLUSH LOGS");
+    // Only query_log: a flush with no names waits for every system log, which can take longer
+    // than the timeout of the connection.
+    execute("SYSTEM FLUSH LOGS query_log");
 
     // Each control reached this server, not another one.
     for (std::size_t i = 0; i < test_case.controls.size(); ++i) {
