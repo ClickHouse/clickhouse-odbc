@@ -195,6 +195,10 @@ void Connection::connect(const std::string & connection_string) {
     apply_timeout_overrides();
     database_at_connect = database;
     metadata_id_at_connect = getAttrAs<SQLUINTEGER>(SQL_ATTR_METADATA_ID, SQL_FALSE);
+    connection_timeout_at_connect = connection_timeout;
+    timeout_at_connect = timeout;
+    connection_timeout_override_at_connect = connection_timeout_override;
+    timeout_override_at_connect = timeout_override;
 
     LOG("Creating session with " << proto << "://" << server << ":" << port);
 
@@ -235,6 +239,12 @@ void Connection::setTimeout(SQLUINTEGER value) {
 void Connection::resetConnectionAttributes() {
     database = database_at_connect;
     setAttr(SQL_ATTR_METADATA_ID, metadata_id_at_connect);
+
+    // The setters also update the session, but they record an override, so restore the overrides after them.
+    setConnectionTimeout(connection_timeout_at_connect);
+    setTimeout(timeout_at_connect);
+    connection_timeout_override = connection_timeout_override_at_connect;
+    timeout_override = timeout_override_at_connect;
 }
 
 void Connection::resetConfiguration() {

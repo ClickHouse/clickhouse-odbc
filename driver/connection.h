@@ -120,6 +120,10 @@ private:
     // pool hit, unixODBC does not send the pre-connect attributes of the next user to the driver.
     std::string database_at_connect;
     SQLUINTEGER metadata_id_at_connect = SQL_FALSE;
+    SQLUINTEGER connection_timeout_at_connect = 0;
+    SQLUINTEGER timeout_at_connect = 0;
+    std::optional<SQLUINTEGER> connection_timeout_override_at_connect;
+    std::optional<SQLUINTEGER> timeout_override_at_connect;
 
     std::unordered_map<SQLHANDLE, std::shared_ptr<Descriptor>> descriptors;
     std::unordered_map<SQLHANDLE, std::shared_ptr<Statement>> statements;

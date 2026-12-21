@@ -162,12 +162,12 @@ Pooling with iODBC is not tested.
 
 In the list below, a user of a pooled connection is one connect of the application, from `SQLConnect` or `SQLDriverConnect` to `SQLDisconnect`. The next user gets the connection as the previous user left it, with these exceptions and limits:
 
-- Before the driver manager puts a connection into the pool, it can tell the driver to reset the connection (`SQL_ATTR_RESET_CONNECTION`). Then the driver sets the current catalog (`SQL_ATTR_CURRENT_CATALOG`) and `SQL_ATTR_METADATA_ID` back to their values at the connect. Driver versions 1.7.0-beta.1 and older do not do this reset ([#748](https://github.com/ClickHouse/clickhouse-odbc/issues/748)).
+- Before the driver manager puts a connection into the pool, it can tell the driver to reset the connection (`SQL_ATTR_RESET_CONNECTION`). Then the driver sets the current catalog (`SQL_ATTR_CURRENT_CATALOG`), `SQL_ATTR_METADATA_ID`, `SQL_ATTR_LOGIN_TIMEOUT` and `SQL_ATTR_CONNECTION_TIMEOUT` back to their values at the connect. Driver versions 1.7.0-beta.1 and older do not do this reset ([#748](https://github.com/ClickHouse/clickhouse-odbc/issues/748)).
 - UnixODBC sends this reset only when both of these are true:
   - The application set `SQL_ATTR_ODBC_VERSION` to `SQL_OV_ODBC3_80`.
   - The driver is the ANSI driver, or UnixODBC is version 2.3.13 or later. Before 2.3.13, UnixODBC sends the reset only through `SQLSetConnectAttr`, and the Unicode driver has only `SQLSetConnectAttrW`.
 
-  With no reset, the next user gets the catalog and the `SQL_ATTR_METADATA_ID` value of the previous user. Thus an application that changes them must set them again after each connect.
+  With no reset, the next user gets the catalog, the `SQL_ATTR_METADATA_ID` value and the timeouts of the previous user. Thus an application that changes them must set them again after each connect.
 - UnixODBC selects a pooled connection only by the connection arguments. These are the data source, the user name and the password, or the connection string. The attributes that the application sets before the connect do not apply to a pooled connection. The ODBC version of its environment does not apply either. The pooled connection keeps the attributes and the ODBC version of the connect that opened it.
 - With `AutoSessionId`, a pooled connection keeps its server session. Thus the next user gets the temporary tables and the `SET` settings of the previous user ([#751](https://github.com/ClickHouse/clickhouse-odbc/issues/751)).
 - Sometimes a reused HTTP connection closes after the server ran a statement, but before the response arrives. Then libcurl sends the statement again, and the server runs it two times ([#655](https://github.com/ClickHouse/clickhouse-odbc/issues/655)). Pooling reuses HTTP connections more often, so this can happen more often with pooling.

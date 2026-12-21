@@ -124,6 +124,47 @@ TEST_F(ConnectionConfigurationTest, TimeoutConfigurationStillAppliesWithoutOverr
     EXPECT_EQ(connection.timeout, 30u);
 }
 
+#if defined(SQL_ATTR_RESET_CONNECTION)
+
+TEST_F(ConnectionConfigurationTest, ResetConnectionRestoresConfiguredTimeouts) {
+    const auto handle = connection.getHandle();
+    connection.connect("Driver=x;Timeout=42");
+    ASSERT_EQ(impl::SetConnectAttr(handle, SQL_ATTR_LOGIN_TIMEOUT,
+        reinterpret_cast<SQLPOINTER>(7), 0), SQL_SUCCESS);
+    ASSERT_EQ(impl::SetConnectAttr(handle, SQL_ATTR_CONNECTION_TIMEOUT, nullptr, 0), SQL_SUCCESS);
+    ASSERT_EQ(impl::SetConnectAttr(handle, SQL_ATTR_RESET_CONNECTION,
+        reinterpret_cast<SQLPOINTER>(SQL_RESET_CONNECTION_YES), 0), SQL_SUCCESS);
+    EXPECT_EQ(connection.connection_timeout, 42u);
+    EXPECT_EQ(connection.timeout, 42u);
+    EXPECT_EQ(connection.session->settings.connection_timeout, 42u);
+    EXPECT_EQ(connection.session->settings.timeout, 42u);
+
+    // The attributes that were set before the reset do not override the configuration of the next connect.
+    reconnect("Driver=x;Timeout=10");
+    EXPECT_EQ(connection.connection_timeout, 10u);
+    EXPECT_EQ(connection.timeout, 10u);
+}
+
+TEST_F(ConnectionConfigurationTest, ResetConnectionKeepsTimeoutsSetBeforeConnect) {
+    const auto handle = connection.getHandle();
+    ASSERT_EQ(impl::SetConnectAttr(handle, SQL_ATTR_LOGIN_TIMEOUT,
+        reinterpret_cast<SQLPOINTER>(7), 0), SQL_SUCCESS);
+    connection.connect("Driver=x;Timeout=42");
+    for (const auto attribute : {SQL_ATTR_LOGIN_TIMEOUT, SQL_ATTR_CONNECTION_TIMEOUT}) {
+        ASSERT_EQ(impl::SetConnectAttr(handle, attribute, reinterpret_cast<SQLPOINTER>(9), 0), SQL_SUCCESS);
+    }
+    ASSERT_EQ(impl::SetConnectAttr(handle, SQL_ATTR_RESET_CONNECTION,
+        reinterpret_cast<SQLPOINTER>(SQL_RESET_CONNECTION_YES), 0), SQL_SUCCESS);
+    EXPECT_EQ(connection.session->settings.connection_timeout, 7u);
+    EXPECT_EQ(connection.session->settings.timeout, 42u);
+
+    reconnect("Driver=x;Timeout=10");
+    EXPECT_EQ(connection.connection_timeout, 7u);
+    EXPECT_EQ(connection.timeout, 10u);
+}
+
+#endif
+
 TEST(HttpTimeoutTest, DisabledInactivityTimeoutAllowsDelayedResponse) {
     TcpServer server(0);
     const std::string reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";
