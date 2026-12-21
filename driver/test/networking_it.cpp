@@ -963,6 +963,10 @@ TEST_F(NetworkingOAuthTest, AccessTokenIsExchangedForAJwt)
     EXPECT_TRUE(hasHeader(exchanges[0], "Authorization: Bearer access-1")) << exchanges[0].headers;
     EXPECT_TRUE(hasHeader(exchanges[0], "Content-Type: application/json; charset=utf-8")) << exchanges[0].headers;
     EXPECT_EQ(exchanges[0].body, R"({"hostname": "127.0.0.1"})");
+
+    // Without Accept-Encoding, the endpoint can choose any encoding (RFC 9110, section 12.5.3),
+    // e.g. gzip, which the driver cannot read.
+    EXPECT_TRUE(hasHeader(exchanges[0], "Accept-Encoding: identity")) << exchanges[0].headers;
 }
 
 /**

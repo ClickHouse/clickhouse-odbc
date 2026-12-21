@@ -592,6 +592,7 @@ bool TokenProvider::exchangeAccessToken(std::string & rejection) {
             bearerAuthorizationHeader(access_token),
             "Content-Type: application/json; charset=utf-8",
             "Accept: application/json",
+            "Accept-Encoding: identity", // without it, the endpoint can choose e.g. gzip, which post() cannot read
         },
         "{\"hostname\": " + Poco::toJSON(settings.host) + "}"
     );
