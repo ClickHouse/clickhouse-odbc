@@ -34,7 +34,12 @@ struct CloudEndpoints {
     std::string_view api_url; // the ClickHouse Cloud API, which has the token exchange endpoint
 };
 
-// The endpoints for the host name of a ClickHouse Cloud service, or nullptr for any other host.
+// The host name without the dot of the root at its end, if it has one: "abc.clickhouse.cloud." is
+// the absolute form of "abc.clickhouse.cloud" (RFC 1034, section 3.1).
+std::string hostWithoutRootDot(std::string host);
+
+// The endpoints for the host name of a ClickHouse Cloud service, or nullptr for any other host. The
+// host name can be absolute (see hostWithoutRootDot).
 const CloudEndpoints * cloudEndpointsForHost(const std::string & host);
 
 // True for "localhost", "::1" (also as "[::1]") and an IPv4 address in 127.0.0.0/8 in dotted-decimal
@@ -73,7 +78,7 @@ std::string bearerAuthorizationHeader(const std::string & token);
 std::optional<std::int64_t> jwtExpiry(const std::string & jwt);
 
 struct Settings {
-    std::string host;               // the ClickHouse server, sent to the token exchange endpoint
+    std::string host;               // the ClickHouse server, sent to the token exchange endpoint without the root dot
     std::string access_token;       // OAuthAccessToken
     std::string token_exchange_url; // OAuthTokenExchangeUrl
     HttpSettings http;

@@ -148,6 +148,11 @@ TEST_F(ConnectionConfigurationTest, OAuthUsesHttpsForClickHouseCloudByDefault) {
     reconnect("Driver=x;Server=ABC.us-east-1.aws.clickhouse.cloud;OAuthAccessToken=a");
     EXPECT_EQ(connection.proto, "https");
 
+    // An absolute host name, with the root dot.
+    reconnect("Driver=x;Server=abc.us-east-1.aws.clickhouse.cloud.;OAuthAccessToken=a");
+    EXPECT_EQ(connection.proto, "https");
+    EXPECT_EQ(connection.port, 8443);
+
     // Without OAuth, nothing changes.
     reconnect("Driver=x;Server=abc.us-east-1.aws.clickhouse.cloud");
     EXPECT_EQ(connection.proto, "http");

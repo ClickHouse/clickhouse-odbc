@@ -416,8 +416,14 @@ std::string tokenMember(const std::map<std::string, JsonValue> & members, const 
 
 } // anonymous namespace
 
+std::string hostWithoutRootDot(std::string host) {
+    if (host.ends_with('.'))
+        host.pop_back();
+    return host;
+}
+
 const CloudEndpoints * cloudEndpointsForHost(const std::string & host) {
-    const auto lower_host = toLower(host);
+    const auto lower_host = toLower(hostWithoutRootDot(host));
     for (const auto & [suffix, endpoints] : cloud_endpoints) {
         if (lower_host.size() > suffix.size() && lower_host.ends_with(suffix))
             return &endpoints;
@@ -532,6 +538,9 @@ TokenProvider::TokenProvider(Settings settings_)
 
     // The expiry of OAuthAccessToken is not known: the driver uses it until the token exchange
     // endpoint rejects it.
+
+    // ClickHouse Cloud knows its services by their names without the root dot.
+    settings.host = hostWithoutRootDot(settings.host);
 
     const auto * cloud = cloudEndpointsForHost(settings.host);
 

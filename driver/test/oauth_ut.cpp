@@ -71,6 +71,9 @@ TEST(OAuthEndpoints, ResolvesClickHouseCloudHosts) {
 
     EXPECT_EQ(OAuth::cloudEndpointsForHost("ABC123.US-EAST-1.AWS.CLICKHOUSE.CLOUD"), cloud);
 
+    // An absolute DNS name ends with the dot of the root (RFC 1034, section 3.1).
+    EXPECT_EQ(OAuth::cloudEndpointsForHost("abc123.us-east-1.aws.clickhouse.cloud."), cloud);
+
     const auto * staging = OAuth::cloudEndpointsForHost("abc.eu-west-1.aws.clickhouse-staging.com");
     ASSERT_NE(staging, nullptr);
     EXPECT_EQ(staging->api_url, "https://console-api-internal.clickhouse-staging.com");
@@ -90,9 +93,21 @@ TEST(OAuthEndpoints, DoesNotResolveOtherHosts) {
         "evilclickhouse.cloud",
         "abc.clickhouse.cloud.example.com",
         "abc.clickhouse.com",
+        "clickhouse.cloud.",
+        ".clickhouse.cloud.",
+        "abc.clickhouse.cloud..",
+        ".",
     }) {
         EXPECT_EQ(OAuth::cloudEndpointsForHost(host), nullptr) << host;
     }
+}
+
+TEST(OAuthEndpoints, RemovesTheRootDotOfAHostName) {
+    EXPECT_EQ(OAuth::hostWithoutRootDot("abc.clickhouse.cloud."), "abc.clickhouse.cloud");
+    EXPECT_EQ(OAuth::hostWithoutRootDot("abc.clickhouse.cloud"), "abc.clickhouse.cloud");
+    EXPECT_EQ(OAuth::hostWithoutRootDot("abc.clickhouse.cloud.."), "abc.clickhouse.cloud.");
+    EXPECT_EQ(OAuth::hostWithoutRootDot("."), "");
+    EXPECT_EQ(OAuth::hostWithoutRootDot(""), "");
 }
 
 TEST(OAuthEndpoints, AllowsHttpsAndLoopbackHttpOnly) {
@@ -149,6 +164,7 @@ TEST(OAuthTokenProvider, NeedsATokenAndTheEndpoints) {
 
     // ClickHouse Cloud: the token exchange endpoint is known.
     EXPECT_NO_THROW(OAuth::TokenProvider{settings("abc.us-east-1.aws.clickhouse.cloud")});
+    EXPECT_NO_THROW(OAuth::TokenProvider{settings("abc.us-east-1.aws.clickhouse.cloud.")});
     {
         auto s = settings("abc.us-east-1.aws.clickhouse.cloud");
         s.access_token.clear();
