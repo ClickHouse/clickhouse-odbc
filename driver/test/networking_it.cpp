@@ -23,6 +23,14 @@
 
 #include "http_server/TestHTTPServer.h"
 
+#if !defined(_WIN32)
+#    include <asio/ssl.hpp>
+#    include <openssl/evp.h>
+#    include <openssl/pem.h>
+#    include <openssl/x509.h>
+#    include <openssl/x509v3.h>
+#endif
+
 namespace {
 
 #define CRLF "\r\n"
@@ -919,6 +927,148 @@ bool hasHeader(const TcpServer::Request & request, const std::string & header)
     return request.headers.find("\r\n" + header + "\r\n") != std::string::npos;
 }
 
+#if !defined(_WIN32)
+
+// An https server on 127.0.0.1, for a token exchange endpoint that only CALocation makes trusted. It
+// has a self-signed certificate for 127.0.0.1, made in memory, which no default store has. Like
+// TcpServer, it records the requests, and answers each with the next queued response. It serves one
+// request per connection: the responses of makeJsonResponse() have "Connection: close".
+class TlsServer
+{
+public:
+    TlsServer()
+        : io_context{1}, context{asio::ssl::context::tls_server}, acceptor{io_context, tcp::endpoint{ip::address_v4::loopback(), 0}}
+    {
+        std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "P-256"), &EVP_PKEY_free);
+        std::unique_ptr<X509, decltype(&X509_free)> certificate(X509_new(), &X509_free);
+        if (!key || !certificate)
+            throw std::runtime_error("TlsServer: could not make the key and the certificate");
+
+        X509 * cert = certificate.get();
+        X509_NAME * name = X509_get_subject_name(cert);
+        if (!X509_set_version(cert, X509_VERSION_3) || !ASN1_INTEGER_set(X509_get_serialNumber(cert), 1)
+            || !X509_gmtime_adj(X509_getm_notBefore(cert), -60) || !X509_gmtime_adj(X509_getm_notAfter(cert), 60 * 60)
+            || !X509_set_pubkey(cert, key.get())
+            || !X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("127.0.0.1"), -1, -1, 0)
+            || !X509_set_issuer_name(cert, name))
+            throw std::runtime_error("TlsServer: could not fill in the certificate");
+
+        X509V3_CTX extension_context;
+        X509V3_set_ctx_nodb(&extension_context);
+        X509V3_set_ctx(&extension_context, cert, cert, nullptr, nullptr, 0);
+        std::unique_ptr<X509_EXTENSION, decltype(&X509_EXTENSION_free)> alt_name(
+            X509V3_EXT_nconf_nid(nullptr, &extension_context, NID_subject_alt_name, "IP:127.0.0.1"), &X509_EXTENSION_free);
+        if (!alt_name || !X509_add_ext(cert, alt_name.get(), -1) || X509_sign(cert, key.get(), EVP_sha256()) <= 0)
+            throw std::runtime_error("TlsServer: could not sign the certificate");
+
+        if (SSL_CTX_use_certificate(context.native_handle(), cert) != 1
+            || SSL_CTX_use_PrivateKey(context.native_handle(), key.get()) != 1)
+            throw std::runtime_error("TlsServer: could not use the certificate");
+
+        std::unique_ptr<BIO, decltype(&BIO_free)> pem(BIO_new(BIO_s_mem()), &BIO_free);
+        char * pem_data = nullptr;
+        if (!pem || PEM_write_bio_X509(pem.get(), cert) != 1)
+            throw std::runtime_error("TlsServer: could not write the certificate");
+        const long pem_size = BIO_get_mem_data(pem.get(), &pem_data);
+        certificate_pem.assign(pem_data, pem_size);
+
+        thread = std::thread{[this] {
+            asio::co_spawn(io_context, listen(), asio::detached);
+            io_context.run();
+        }};
+    }
+
+    TlsServer(const TlsServer &) = delete;
+    TlsServer & operator=(const TlsServer &) = delete;
+
+    ~TlsServer() {
+        io_context.stop();
+        if (thread.joinable())
+            thread.join();
+    }
+
+    // The certificate of the server in PEM, for CALocation.
+    const std::string & certificatePem() const {
+        return certificate_pem;
+    }
+
+    void pushResponse(std::vector<char> response) {
+        std::lock_guard lock(mutex);
+        queued_responses.push_back(std::move(response));
+    }
+
+    std::vector<TcpServer::Request> requests() const {
+        std::lock_guard lock(mutex);
+        return received_requests;
+    }
+
+    ip::port_type port() const {
+        return acceptor.local_endpoint().port();
+    }
+
+private:
+    asio::awaitable<void> listen() {
+        for (;;) {
+            auto [accept_error, socket] = co_await acceptor.async_accept(asio::as_tuple);
+            if (accept_error)
+                co_return;
+
+            // A client that does not trust the certificate ends the handshake.
+            asio::ssl::stream<tcp::socket> stream(std::move(socket), context);
+            auto [handshake_error] = co_await stream.async_handshake(asio::ssl::stream_base::server, asio::as_tuple);
+            if (handshake_error)
+                continue;
+
+            asio::streambuf buffer;
+            auto [read_error, header_size] = co_await asio::async_read_until(stream, buffer, "\r\n\r\n", asio::as_tuple);
+            if (read_error)
+                continue;
+
+            std::istream in(&buffer);
+            std::string headers(header_size, '\0');
+            in.read(headers.data(), headers.size());
+
+            std::size_t content_length = 0;
+            static const std::string content_length_header = "\r\nContent-Length: ";
+            if (const auto pos = headers.find(content_length_header); pos != std::string::npos)
+                content_length = std::stoul(headers.substr(pos + content_length_header.size()));
+            if (buffer.size() < content_length) {
+                auto [body_error, ignored] = co_await asio::async_read(
+                    stream, buffer, asio::transfer_exactly(content_length - buffer.size()), asio::as_tuple);
+                if (body_error)
+                    continue;
+            }
+            std::string body(content_length, '\0');
+            in.read(body.data(), body.size());
+
+            std::vector<char> response;
+            {
+                std::lock_guard lock(mutex);
+                received_requests.push_back({std::move(headers), std::move(body)});
+                if (!queued_responses.empty()) {
+                    response = std::move(queued_responses.front());
+                    queued_responses.pop_front();
+                }
+            }
+
+            co_await asio::async_write(stream, asio::buffer(response), asio::as_tuple);
+            co_await stream.async_shutdown(asio::as_tuple);
+        }
+    }
+
+    asio::io_context io_context;
+    asio::ssl::context context;
+    tcp::acceptor acceptor;
+    std::string certificate_pem;
+
+    mutable std::mutex mutex;
+    std::deque<std::vector<char>> queued_responses;
+    std::vector<TcpServer::Request> received_requests;
+    std::thread thread;
+};
+
+#endif // !defined(_WIN32)
+
 } // anonymous namespace
 
 /**
@@ -1519,3 +1669,45 @@ TEST_F(NetworkingOAuthTest, TokenWithAControlCharacterIsNotUsed)
     EXPECT_EQ(token_exchange.requests().size(), 1);
     EXPECT_TRUE(server.requests().empty());
 }
+
+#if !defined(_WIN32)
+
+/**
+ * The driver verifies the certificate of the token exchange endpoint with CALocation, as for the
+ * server. Here, only CALocation has the certificate of the https endpoint. (Windows: Schannel ignores
+ * CALocation, see README.)
+ */
+TEST_F(NetworkingOAuthTest, TokenExchangeEndpointIsVerifiedWithCALocation)
+{
+    TlsServer https_token_exchange;
+
+    std::random_device random;
+    const auto ca_file = std::filesystem::temp_directory_path() / ("clickhouse-odbc-networking-it-" + std::to_string(random()) + ".pem");
+    std::ofstream(ca_file) << https_token_exchange.certificatePem();
+
+    const auto tokens = "OAuthAccessToken=access-1;OAuthTokenExchangeUrl=https://127.0.0.1:"
+        + std::to_string(https_token_exchange.port()) + "/.api/auth/tokenExchange;";
+
+    // Without CALocation, the driver does not trust the endpoint: it sends it no request, and sends
+    // no query to the server.
+    reconnect(tokens);
+    const auto diag = diagnosticsOf([&] { fetch_sum(stmt); });
+    EXPECT_TRUE(diag.starts_with("1:[HY000][1]")) << diag;
+    EXPECT_TRUE(https_token_exchange.requests().empty());
+    EXPECT_TRUE(server.requests().empty());
+
+    https_token_exchange.pushResponse(makeTokenExchangeResponse("jwt-1"));
+    reconnect(tokens + "CALocation=" + ca_file.string() + ";");
+    EXPECT_EQ(fetch_sum(stmt), data.expected_sum());
+
+    const auto exchanges = https_token_exchange.requests();
+    ASSERT_EQ(exchanges.size(), 1);
+    EXPECT_TRUE(hasHeader(exchanges[0], "Authorization: Bearer access-1")) << exchanges[0].headers;
+    ASSERT_EQ(server.requests().size(), 1);
+    EXPECT_TRUE(hasHeader(server.requests()[0], "Authorization: Bearer jwt-1")) << server.requests()[0].headers;
+
+    std::error_code ignored;
+    std::filesystem::remove(ca_file, ignored);
+}
+
+#endif // !defined(_WIN32)
