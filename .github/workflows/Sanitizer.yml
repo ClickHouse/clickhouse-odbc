@@ -125,7 +125,7 @@ jobs:
       run: ${{ github.workspace }}/source/test/tls/gen-certs.sh
 
     - name: Start ClickHouse in Docker
-      uses: hoverkraft-tech/compose-action@e5813a5909aca4ae36058edae58f6e52b9c971f8 # v2.0.1
+      uses: hoverkraft-tech/compose-action@a4b672ca720989a20a43ebbca654fda8a6aed0c7 # v3.2.4
       with:
         # docker-compose.tls.yml adds the TLS endpoints of the TLS integration tests.
         compose-file: |
