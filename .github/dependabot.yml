@@ -1,0 +1,22 @@
+# https://docs.github.com/en/code-security/reference/supply-chain-security/dependabot-options-reference
+version: 2
+updates:
+  # The actions in .github/workflows/ are pinned to a commit SHA with the version
+  # as a comment. Dependabot updates the SHA and the comment together.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    # Propose a release only 7 days after it is published.
+    cooldown:
+      default-days: 7
+    # Each major update has its own PR. A higher limit (default 5) lets all of
+    # them open, and the weekly group still opens while a major waits.
+    open-pull-requests-limit: 10
+    groups:
+      # One weekly PR for the minor and patch updates. A major update gets its
+      # own PR: it can change behavior or need a newer runner.
+      github-actions:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
