@@ -98,7 +98,7 @@ jobs:
       run: sudo apt install -y valgrind
 
     - name: Clone the repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
         path: source
         submodules: true
@@ -125,7 +125,7 @@ jobs:
       run: ${{ github.workspace }}/source/test/tls/gen-certs.sh
 
     - name: Start ClickHouse in Docker
-      uses: hoverkraft-tech/compose-action@v2.0.1
+      uses: hoverkraft-tech/compose-action@e5813a5909aca4ae36058edae58f6e52b9c971f8 # v2.0.1
       with:
         # docker-compose.tls.yml adds the TLS endpoints of the TLS integration tests.
         compose-file: |
