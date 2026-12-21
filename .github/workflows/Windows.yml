@@ -310,7 +310,7 @@ jobs:
         Get-OdbcDsn -DsnType "System"
 
     - name: Enable WSL
-      uses: Vampire/setup-wsl@3b46b44374d5d0ae94654c45d114a3ed7a0e07a8 # v5.0.1
+      uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
       with:
           distribution: ${{ matrix.wsl_distribution }}
 
