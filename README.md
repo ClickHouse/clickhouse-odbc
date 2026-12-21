@@ -46,7 +46,15 @@ Pre-built binary packages of the release versions of the driver available for th
 
 - [Releases](https://github.com/ClickHouse/clickhouse-odbc/releases)
 
-The ODBC driver is mainly tested against ClickHouse server version `21.3`. Older versions of ClickHouse server as well as newer ones (with greater success) should work too. Possible complications with older version may include handling `Null` values and `Nullable` types, alternative wire protocol support, timezone handling during date/time conversions, etc.
+Each release has these packages:
+
+- Windows x64, for the MDAC/WDAC driver manager: the `.msi` installer, and `clickhouse-odbc-<version>-win64-manual-install.zip` for an installation without the installer.
+- Linux x86_64, for UnixODBC: `clickhouse-odbc-linux-Clang-UnixODBC-Release.zip`.
+- macOS arm64, for UnixODBC: `clickhouse-odbc-macos-AppleClang-UnixODBC-Release.zip`.
+
+For a 32-bit application, build the driver from sources.
+
+CI tests the driver against the ClickHouse server versions in [`.github/clickhouse-versions.json`](.github/clickhouse-versions.json). For better compatibility, use ClickHouse server 24.11 or later. Older servers can have problems, for example with `Null` values and `Nullable` types, or with time zones in date and time conversions.
 
 Note, that since ODBC drivers are not used directly by a user, but rather accessed through applications, which in their turn access the driver through ODBC driver manager, user have to install the driver for the **same architecture** (32- or 64-bit) as the application that is going to access the driver. Moreover, both the driver and the application must be compiled for (and actually use during run-time) the **same ODBC driver manager implementation** (we call them "ODBC providers" here). There are three supported ODBC providers:
 
@@ -108,12 +116,13 @@ The list of DSN parameters recognized by the driver is as follows:
 |    `CertificateFile`    |                                                          empty                                                           | Path to the client certificate file (PEM), used by TLS/SSL connections on Linux and macOS, ignored on Windows (the certificate comes from the store, see `PrivateKeyFile`); if the private key and the certificate are stored in the same file, this can be empty if `PrivateKeyFile` is specified                                                                                                                           |
 |      `CALocation`       |                                                          empty                                                           | Path to the file or directory containing the CA/root certificates, used by TLS/SSL connections on Linux and macOS, ignored on Windows (the system certificate store is used)                                                                                                                                                                                                                                                 |
 |    `HugeIntAsString`    |                                                          `off`                                                           | Report integer column types that may underflow or overflow 64-bit signed integer (`SQL_BIGINT`) as a `String`/`SQL_VARCHAR`                                                                                                                                                                                                                                                                                                  |
+|    `StringMaxLength`    |                                                        `16777215`                                                        | The maximum length that the driver reports for a `String` or `FixedString` column (`SQL_DESC_LENGTH`). The DSN setup dialog on Windows saves `1048575` when the DSN has no value                                                                                                                                                                                                                                             |
 |       `DriverLog`       |                                  `on` if `CMAKE_BUILD_TYPE` is `Debug`, `off` otherwise                                  | Enable or disable the extended driver logging                                                                                                                                                                                                                                                                                                                                                                                |
 |     `DriverLogFile`     |               `\temp\clickhouse-odbc-driver.log`  on Windows, `/tmp/clickhouse-odbc-driver.log` otherwise                | Path to the extended driver log file (used when `DriverLog` is `on`)                                                                                                                                                                                                                                                                                                                                                         |
 |     `AutoSessionId`     |                                                          `off`                                                           | Auto generate session_id required to use some features of CH (e.g. TEMPORARY TABLE)                                                                                                                                                                                                                                                                                                                                          |
 |      `ClientName`       |                                                          empty                                                           | Sets additional information about the calling application. This string will be used as a prefix for the User-Agent header.                                                                                                                                                                                                                                                                                                   |
 |      `Compression`      |                                                          `off`                                                           | Enables compression for data sent from ClickHouse to the driver                                                                                                                                                                                                                                                                                                                                                              |
-| SqlCompatibilitySetting |                                                          `off`                                                           | Enables query settings such as `cast_keep_nullable` and `prefer_column_name_to_alias` that make ClickHouse behave more like a traditional relational database.                          |
+| `SqlCompatibilitySettings` |                                                          `off`                                                           | Enables query settings such as `cast_keep_nullable` and `prefer_column_name_to_alias` that make ClickHouse behave more like a traditional relational database.                          |
 
 ### URL query string
 
@@ -125,6 +134,10 @@ The list of parameters in the query string of the URL that are also recognized b
 | :--------------: | :-----------: | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 |    `database`    |   `default`   | Database name to connect to                                                                                                                                            |
 | `default_format` | `ODBCDriver2` | Default wire format of the resulting data that the server will send to the driver. Formats supported by the driver are: `ODBCDriver2` and `RowBinaryWithNamesAndTypes` (experimental) |
+|   `session_id`   |     empty     | Server session ID. When it is not empty, the driver does not add the session ID of `AutoSessionId` |
+| `enable_http_compression` | set by `Compression` | When it is not empty, the driver does not add `enable_http_compression=1` for `Compression` |
+| `cast_keep_nullable` | set by `SqlCompatibilitySettings` | When it is not empty, the driver does not add `cast_keep_nullable=1` for `SqlCompatibilitySettings` |
+| `prefer_column_name_to_alias` | set by `SqlCompatibilitySettings` | When it is not empty, the driver does not add `prefer_column_name_to_alias=1` for `SqlCompatibilitySettings` |
 
 Note, that currently there is a difference in timezone handling between `ODBCDriver2` and `RowBinaryWithNamesAndTypes` formats: in `ODBCDriver2` date and time values are presented to the ODBC application in server's timezone, wherease in `RowBinaryWithNamesAndTypes` they are converted to local timezone. This behavior will be changed/parametrized in future. If server and ODBC application timezones are the same, date and time values handling will effectively be identical between these two formats.
 
@@ -192,11 +205,11 @@ The general requirements for building the driver from sources are as follows:
   Clang 16 and later, or GNU binutils 2.40 and later. With an older binutils (e.g. Ubuntu 22.04, RHEL 9),
   GCC can still be used for C and C++ if a recent Clang is used as the assembler: `-DCMAKE_ASM_COMPILER=clang-18`.
   The configuration step checks this and stops with an explanation if the assembler is too old.
-- C++17 and C11 capable compiler toolchain:
-  - Clang 4 and later
-  - GCC 7 and later
-  - Xcode 10 and later (on macOS 10.14 and later)
-  - Microsoft Visual Studio 2017 and later
+- A compiler toolchain with C++23 and C11 support. CI builds the driver with:
+  - Clang 18 and GCC 12 on Linux
+  - Apple Clang (Xcode) on macOS
+  - Microsoft Visual Studio 2022 on Windows
+- On macOS, the driver is built for macOS 13.4 and later by default. To build for a newer macOS, set `CMAKE_OSX_DEPLOYMENT_TARGET`, or the `MACOSX_DEPLOYMENT_TARGET` environment variable. An older target does not build: the C++ library of the macOS SDK has the floating-point `std::to_chars` only from macOS 13.3 or 13.4, depending on the SDK.
 
 Additional requirements exist for each platform, which also depend on whether packaging and/or testing is performed.
 
@@ -222,6 +235,11 @@ The list of configuration options recognized during the CMake generation step is
 |       `CH_ODBC_DEFAULT_DSN_ANSI`       |                   `ClickHouse DSN (ANSI)`                    | Default ANSI DSN name                                                                    |
 |     `CH_ODBC_DEFAULT_DSN_UNICODE`      |                  `ClickHouse DSN (Unicode)`                  | Default Unicode DSN name                                                                 |
 |            `TEST_DSN_LIST`             | `${CH_ODBC_DEFAULT_DSN_ANSI};${CH_ODBC_DEFAULT_DSN_UNICODE}` | `;`-separated list of DSNs, each test will be executed with each of these DSNs           |
+|            `BUILD_TESTING`             |                            `OFF`                             | Build the test targets                                                                   |
+|           `CH_ODBC_TEST_TLS`           |                            `OFF`                             | Enable the TLS integration tests (they need the TLS test server of `test/docker-compose.tls.yml`); needs `CH_ODBC_ENABLE_TESTING` |
+|     `CH_ODBC_ENABLE_CODE_COVERAGE`     |                            `OFF`                             | Build the driver with Clang code coverage instrumentation (`-fprofile-instr-generate -fcoverage-mapping`) |
+|               `SANITIZE`               |                            empty                             | Build with a sanitizer, one of: `address`, `thread`, `undefined`                         |
+|     `CMAKE_OSX_DEPLOYMENT_TARGET`      |                            `13.4`                            | The oldest macOS version that the driver runs on (macOS only)                            |
 
 Configuration options above can be specified in the first `cmake` command (generation step) in a form of `-Dopt=val`.
 
@@ -385,8 +403,8 @@ You will need to install WiX toolset to be able to generate `.msi` packages. You
 
 All of the following commands have to be issued in Visual Studio Command Prompt:
 
-- use `x86 Native Tools Command Prompt for VS 2019` or equivalent for 32-bit builds
-- use `x64 Native Tools Command Prompt for VS 2019` or equivalent for 64-bit builds
+- use `x86 Native Tools Command Prompt for VS 2022` or equivalent for 32-bit builds
+- use `x64 Native Tools Command Prompt for VS 2022` or equivalent for 64-bit builds
 
 Clone the repo with submodules:
 
@@ -434,7 +452,7 @@ cmake --open .
 
 #### Build-time dependencies <!-- omit in toc -->
 
-You will need macOS 10.14 or later, Xcode 10 or later with Command Line Tools installed, as well as up-to-date Homebrew available in the system.
+You will need a recent Xcode with C++23 support and its Command Line Tools installed, as well as up-to-date Homebrew available in the system. The driver that you build runs on macOS 13.4 and later (see `CMAKE_OSX_DEPLOYMENT_TARGET` above).
 
 Install [Homebrew](https://brew.sh/) using the following command, and follow the printed instructions on any additional steps required to complete the installation:
 
