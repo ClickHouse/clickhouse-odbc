@@ -148,6 +148,54 @@ Driver={ClickHouse ODBC Driver (Unicode)};Url=http://localhost:8123/;Username=de
 Driver={ClickHouse ODBC Driver (Unicode)};Url=https://you-instance-url.gcp.clickhouse.cloud:8443/;Username=default;Password=your-password
 ```
 
+## OAuth access token and JWT {#oauth-access-token-and-jwt}
+
+Instead of `Username` and `Password`, the driver can authenticate with a
+[JWT](/concepts/features/security/external-authenticators/jwt). It sends the JWT to the server as the bearer token
+(`Authorization: Bearer <JWT>`). Set one of these parameters. A connection cannot use both:
+
+- `AccessToken`: a JWT that the application gets itself. The driver sends it unchanged and does not read it. When the
+  JWT expires, the server rejects it, and the application connects again with a new JWT.
+- `OAuthAccessToken`: an OAuth access token of the identity provider of ClickHouse Cloud. The driver exchanges it for
+  a ClickHouse JWT, and gets a new JWT when necessary.
+
+For example, a connection to a ClickHouse Cloud instance with an OAuth access token:
+```plaintext
+Driver={ClickHouse ODBC Driver (Unicode)};Url=https://your-instance.clickhouse.cloud:8443/;OAuthAccessToken=your-access-token
+```
+
+### OAuth access token {#oauth-access-token}
+
+With `OAuthAccessToken`, the driver authenticates as follows:
+
+1. The application gets an OAuth access token from the identity provider of ClickHouse Cloud.
+2. The driver exchanges the access token for a ClickHouse JWT at the token exchange endpoint of ClickHouse Cloud. For a
+   host of ClickHouse Cloud (`*.clickhouse.cloud`), the driver knows the endpoint. For another host, set the URL of the
+   endpoint in `OAuthTokenExchangeUrl`.
+3. The driver does not know when the access token expires. When the token exchange endpoint rejects the access token,
+   for example because it has expired, the statement fails with SQLSTATE `28000`. The application then connects again
+   with a new access token.
+
+The driver sends the tokens only over HTTPS, or over HTTP to a loopback address (`localhost`, `127.0.0.0/8`, `::1`).
+This rule applies to the server and to `OAuthTokenExchangeUrl`. For a host of ClickHouse Cloud, the protocol is HTTPS
+if `Url`, `Proto`, and `Port` do not set it. The driver does not follow a redirect to another scheme, host, or port.
+
+### Renewal of the JWT {#renewal-of-the-jwt}
+
+A ClickHouse JWT is valid for about 5 minutes. With `OAuthAccessToken`, the driver gets a new JWT before the JWT
+expires, and when the server rejects it. The application does not renew the JWT.
+
+When the server rejects the JWT of a read-only query, for example `SELECT`, `SHOW`, `DESCRIBE`, or `EXISTS`, the driver
+sends the query again with a new JWT. The driver does not send other statements again, because it cannot know if a
+write ran. Such a statement fails with SQLSTATE `28000`, and the application decides if it executes the statement
+again.
+
+<Warning>
+A read-only query can still have side effects, for example a table function or a dictionary that sends a request to
+another system. If a proxy between the driver and the server removes the `X-ClickHouse-Query-Id` header from error
+responses, such a query can run two times when the driver sends it again.
+</Warning>
+
 ## Post-quantum TLS {#post-quantum-tls}
 
 The driver has no setting for the TLS key exchange. Its TLS library sets the key exchange groups that the driver offers,
