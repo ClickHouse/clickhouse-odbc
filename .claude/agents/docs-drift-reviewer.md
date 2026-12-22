@@ -37,7 +37,7 @@ This map describes current entry points, not an exhaustive list. Discover new or
 | `README.md#building-from-sources`, the build appendices, and the run-time dependency appendices | CMake, compiler and assembler requirements, submodule setup, the CMake option table, and the build-time and run-time packages for each platform and driver manager. |
 | The configuration appendices of `README.md` | Where each driver manager keeps the driver registration and DSN definitions (registry keys, `odbcinst.ini`, `odbc.ini`). |
 | `docs/index.mdx` | The official site page. Installation on Windows and Linux (release asset names, archive layout, library paths, sample registration and DSN), the PowerShell and `isql` tests, the common configuration parameters and connection strings, post-quantum TLS per platform, Power BI, the settings that `SqlCompatibilitySettings` turns on, and read-only users. |
-| `docs/index.mdx#type-mapping` (the first PR that changes the type mapping adds it) | For each ODBC SQL type, the ClickHouse types that `SQLGetTypeInfo` returns, in their order. For each ClickHouse type, the ODBC SQL type that the driver reports for a column. How `HugeIntAsString` changes them. |
+| `docs/index.mdx#odbc-conformance` (the first PR that changes such a behavior adds it) | How the driver implements the ODBC specification: the choices that the specification leaves to the driver, and the places where the driver does not follow it. One subsection for each topic, for example "Type mapping": for each ODBC SQL type, the ClickHouse types that `SQLGetTypeInfo` returns, in their order; for each ClickHouse type, the ODBC SQL type of a column; how `HugeIntAsString` changes them. |
 | `packaging/odbc.ini.sample` and `packaging/odbcinst.ini.sample` | Sample DSN and driver registration files that the packages install. `odbc.ini.sample` lists parameters with their defaults in comments. |
 | `packaging/windows-zip/INSTALL.md` | The contents and registration steps of the Windows zip package. |
 | `docs/navigation.json` | Site navigation when pages are added, removed, renamed, or reorganized. Ordinary content edits do not require a navigation change. |
@@ -73,9 +73,17 @@ A user-visible bug fix does not automatically require a docs edit. If it restore
 
 A change of the docs alone is in scope too. When the diff adds or changes a statement in the docs that disagrees with the current code, for example a wrong default or a wrong file name, report it as drift.
 
-A change of the type mapping is drift when the docs do not describe the new behavior. The type mapping is the ODBC SQL type that the driver reports for each ClickHouse type, and the ClickHouse types that `SQLGetTypeInfo` returns for each ODBC SQL type, in their order. Applications and BI tools depend on that order: Power BI, for example, uses the first type of each `DATA_TYPE`. Report the drift against the "Type mapping" section of `docs/index.mdx`. While the section does not exist, the PR adds it, with at least the types that the PR changes. Later PRs update it.
+A change of ODBC behavior that applications can see is drift when the docs do not describe it, in two cases: the ODBC specification leaves the choice to the driver, or the driver does not follow the specification. Applications and BI tools depend on these choices. Power BI, for example, uses the first type that `SQLGetTypeInfo` returns for each `DATA_TYPE`. Such behavior includes:
 
-The docs have no list of supported ODBC functions or attributes. A change of another catalog function result, or of a function or attribute, is drift only when it invalidates an existing claim, for example the `HugeIntAsString` description. Do not require a new reference section for it.
+- the type mapping: the ODBC SQL type that the driver reports for each ClickHouse type, and the ClickHouse types that `SQLGetTypeInfo` returns for each ODBC SQL type, in their order;
+- the results of the other catalog functions, for example `SQLTables` and `SQLColumns`;
+- the `SQLGetInfo` values that the driver chooses;
+- the ODBC functions, attributes, attribute values and escape sequences that the driver supports, and the ones that it does not support;
+- the SQLSTATE of an error that an application can handle.
+
+Report the drift against the "ODBC conformance" section of `docs/index.mdx`, in the subsection of its topic, for example "Type mapping". While the section or the subsection does not exist, the PR adds it, with at least what the PR changes. Later PRs update it.
+
+A fix that only makes the driver follow the specification is not drift when the docs say nothing else: the specification describes the behavior. When the docs describe the old behavior or list it as a limitation, report the claim that is now wrong.
 
 Existing docs can already cover the change. Do not require a file to be touched in the same PR when its text remains accurate. Ignore internal refactors, test-only changes, CI-only changes, routine version bumps, and performance-only work that does not alter user guidance.
 
