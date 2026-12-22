@@ -85,6 +85,8 @@ Report the drift against the "ODBC conformance" section of `docs/index.mdx`, in 
 
 A fix that only makes the driver follow the specification is not drift when the docs say nothing else: the specification describes the behavior. When the docs describe the old behavior or list it as a limitation, report the claim that is now wrong.
 
+When a PR changes such behavior, ask only for the driver's choices and for its differences from the specification. Do not list each case that now follows the specification. Describe what an application sees, not how the driver works inside: no internal values, no library calls, and no code paths.
+
 Existing docs can already cover the change. Do not require a file to be touched in the same PR when its text remains accurate. Ignore internal refactors, test-only changes, CI-only changes, routine version bumps, and performance-only work that does not alter user guidance.
 
 The review is PR-scoped. Do not attach unrelated base-branch omissions, stale server versions, missing parameters, or misspelled parameter names to this PR. When the change affects an existing contradiction, check the affected claims consistently. In report-only mode, omit a finding if you cannot confidently name both the changed user behavior (or the changed docs statement) and its owning docs location.
