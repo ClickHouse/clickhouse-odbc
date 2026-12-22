@@ -6,9 +6,45 @@
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <string>
+
 class MiscellaneousTest
     : public ClientTestBase
 {
+protected:
+    // SQL_DBMS_VER as the ODBC specification gives it: the form ##.##.#### of the leading digits of the first three parts
+    // of the ClickHouse version, then the version itself. A number that does not fit its field is the largest number
+    // that fits, and a part that is missing is 0.
+    std::basic_string<PTChar> expectedDatabaseVersion() {
+        const auto field = [](int part, int max, int width) {
+            const auto number = "toUInt256OrZero(extract(v[" + std::to_string(part) + "], '^[0-9]+'))";
+            return "leftPad(toString(least(" + number + ", " + std::to_string(max) + ")), " + std::to_string(width) + ", '0')";
+        };
+        return fromUTF8<PTChar>(*singleStringQuery(
+            "SELECT concat(" + field(1, 99, 2) + ", '.', " + field(2, 99, 2) + ", '.', " + field(3, 9999, 4) + ", ' ', version()) "
+            "FROM (SELECT splitByChar('.', version()) AS v)"));
+    }
+
+    // True when the driver uses the character type of the application. Otherwise the Driver Manager converts the
+    // SQLGetInfo strings between them, and truncates them in its own way.
+    bool driverUsesTheCharTypeOfTheApplication() {
+        std::basic_string<PTChar> driver_name(64, '\0');
+        SQLSMALLINT driver_name_len = 0;
+        ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(
+            hdbc,
+            SQL_DRIVER_NAME,
+            driver_name.data(),
+            static_cast<SQLSMALLINT>(driver_name.size() * sizeof(PTChar)),
+            &driver_name_len));
+        auto name = toUTF8(driver_name.c_str());
+        std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+        const bool unicode_driver = (name.find("clickhouseodbcw") != std::string::npos);
+        const bool unicode_application = (sizeof(PTChar) > sizeof(char));
+        return unicode_driver == unicode_application;
+    }
 };
 
 TEST_F(MiscellaneousTest, GetDatabaseVersion) {
@@ -24,8 +60,72 @@ TEST_F(MiscellaneousTest, GetDatabaseVersion) {
     ASSERT_GE(param_version_len, 0);
     param_version.resize(param_version_len / sizeof(PTChar));
 
-    auto query_version = fromUTF8<PTChar>(*singleStringQuery("SELECT version()"));
-    ASSERT_EQ(param_version, query_version);
+    ASSERT_EQ(param_version, expectedDatabaseVersion());
+}
+
+TEST_F(MiscellaneousTest, GetDatabaseVersionTruncated) {
+    if (!driverUsesTheCharTypeOfTheApplication())
+        GTEST_SKIP() << "the Driver Manager converts the value between the ANSI and the Unicode character types, and "
+                        "unixODBC before 2.3.15 writes past a short buffer there";
+
+    const auto expected_version = expectedDatabaseVersion();
+
+    // The length of the whole value, in bytes. For an ANSI application, the Windows Driver Manager can give the length
+    // in UTF-16 when the buffer is NULL or too small (expectTruncatedLength in connection_attributes_it.cpp). The value
+    // is ASCII.
+    const auto expected_length = static_cast<SQLSMALLINT>(expected_version.size() * sizeof(PTChar));
+    const auto expectWholeLength = [&](SQLSMALLINT length) {
+#if defined(_win_) && !defined(UNICODE)
+        const auto utf16_length = static_cast<SQLSMALLINT>(expected_version.size() * sizeof(char16_t));
+        EXPECT_TRUE(length == expected_length || length == utf16_length)
+            << "length: " << length << ", expected: " << expected_length << " or " << utf16_length;
+#else
+        EXPECT_EQ(length, expected_length);
+#endif
+    };
+
+    // With no buffer, the length of the whole value.
+    SQLSMALLINT full_length = 0;
+    ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(hdbc, SQL_DBMS_VER, nullptr, 0, &full_length));
+    expectWholeLength(full_length);
+
+    // The value is truncated to the buffer length minus the null-termination character, and is null-terminated.
+    // The length is still the length of the whole value. The buffer has room for the 10 characters of the form and
+    // the space, which is less than the whole value: the ClickHouse version follows the space.
+    std::basic_string<PTChar> param_version(12, 'x');
+    SQLSMALLINT param_version_len = 0;
+    ASSERT_EQ(SQLGetInfo(
+        hdbc,
+        SQL_DBMS_VER,
+        param_version.data(),
+        param_version.size() * sizeof(PTChar),
+        &param_version_len), SQL_SUCCESS_WITH_INFO);
+    EXPECT_THAT(extract_diagnostics(hdbc, SQL_HANDLE_DBC), ::testing::HasSubstr("[01004]"));
+    expectWholeLength(param_version_len);
+    EXPECT_EQ(param_version, expected_version.substr(0, 11) + PTChar{});
+}
+
+TEST_F(MiscellaneousTest, GetDriverVersion) {
+    std::basic_string<PTChar> param_version(256, '\0');
+    SQLSMALLINT param_version_len = 0;
+    ODBC_CALL_ON_DBC_THROW(hdbc, SQLGetInfo(
+        hdbc,
+        SQL_DRIVER_VER,
+        param_version.data(),
+        param_version.size(),
+        &param_version_len));
+    ASSERT_GE(param_version_len, 0);
+    param_version.resize(param_version_len / sizeof(PTChar));
+
+    // The form ##.##.#### of the driver version. A version with more than the three numbers, for example the BETA
+    // 1.7.0-beta.1, follows it after a space.
+    char odbc_form[32] = {};
+    std::snprintf(odbc_form, sizeof(odbc_form), "%02d.%02d.%04d", VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH);
+    const std::string numbers_only
+        = std::to_string(VERSION_MAJOR) + "." + std::to_string(VERSION_MINOR) + "." + std::to_string(VERSION_PATCH);
+    const std::string expected_version
+        = (numbers_only == VERSION_STRING ? std::string(odbc_form) : std::string(odbc_form) + " " + VERSION_STRING);
+    ASSERT_EQ(param_version, fromUTF8<PTChar>(expected_version));
 }
 
 TEST_F(MiscellaneousTest, RowArraySizeAttribute) {
