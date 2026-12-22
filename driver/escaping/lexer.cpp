@@ -214,8 +214,9 @@ Token Lexer::NextToken() {
                 if (token.type == DB::TokenType::DollarSign)
                     return Token {Token::OTHER, literal};
 
-                // A name with dots (a.b, `t`.`c`) or tuple indexes (t.1) is one identifier. A dot must be followed
-                // by a name or an index.
+                // A name with dots (a.b, `t`.`c`, t.*) or tuple indexes (t.1) is one identifier. After a dot, and
+                // after any spaces and comments, a name, an index or a '*' must come. A '*' ends the name. Any other
+                // token there, for example the ':' of `j.:Int64`, makes the escape fail.
                 const char * name_end = token.end;
                 while (true) {
                     const DB::Token dot = source_->Next();
@@ -223,13 +224,18 @@ Token Lexer::NextToken() {
                         source_->pending = dot;
                         break;
                     }
-                    const DB::Token part = source_->Next();
-                    const bool is_part = isNamePart(part) || part.type == DB::TokenType::Number;
+                    DB::Token part = source_->Next();
+                    while (part.type == DB::TokenType::Whitespace || part.type == DB::TokenType::Comment)
+                        part = source_->Next();
+                    const bool is_part = isNamePart(part) || part.type == DB::TokenType::Number
+                        || part.type == DB::TokenType::Asterisk;
                     if (!is_part || isUnclosedHeredoc(part, source_->end)) {
                         source_->pending = part;
                         return Token {Token::INVALID, StringView(token.begin, dot.end)};
                     }
                     name_end = part.end;
+                    if (part.type == DB::TokenType::Asterisk)
+                        break;
                 }
 
                 if (name_end != token.end || token.type == DB::TokenType::QuotedIdentifier)

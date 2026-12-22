@@ -427,6 +427,38 @@ TEST(EscapeSequencesCase, BraceInQuotedTextOrComment) {
         "SELECT abs(1), {fn FOO /* { */} -- }\n, 1");
 }
 
+TEST(EscapeSequencesCase, JsonTextAndEmptyBraces) {
+    // JSON text, for example in a string literal, looks like a `{name:type}` query parameter, and can have `{}`.
+    // Both are copied as they are.
+    for (const std::string query : {
+        "INSERT INTO t FORMAT JSONEachRow {\"n\": 1, \"s\": \"hello\"} {}",
+        "INSERT INTO t VALUES ('{\"e\" : \"a\"}'), ('{}')",
+        "SELECT length(JSONMergePatch('{}', concat(repeat('{\"a\":', 100000), '1', repeat('}', 100000))))",
+        "SELECT { /* c */ }, {}",
+    }) {
+        ASSERT_EQ(replaceEscapeSequences(query), query);
+    }
+
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(1)}, '{}', {}"), "SELECT abs(1), '{}', {}");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(1)}, '{ \"e\" : \"a\" }'"), "SELECT abs(1), '{ \"e\" : \"a\" }'");
+    ASSERT_EQ(replaceEscapeSequences("SELECT { p : String }, {fn ABS(1)}"), "SELECT { p : String }, abs(1)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS({ p : Int32 })}"), "SELECT abs({ p : Int32 })");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONCAT(x, {})}"), "SELECT concat(x, {})");
+    ASSERT_EQ(replaceEscapeSequences("SELECT { /* { */ } -- }\n, {fn ABS(1)}"), "SELECT { /* { */ } -- }\n, abs(1)");
+
+    // A query parameter is the whole text in its braces
+    ASSERT_EQ(replaceEscapeSequences("SELECT {d '2020-01-01' x : y}"), "SELECT {d '2020-01-01' x : y}");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(1)}, {d '2020-01-01' x : y}"), "SELECT {fn ABS(1)}, {d '2020-01-01' x : y}");
+}
+
+TEST(EscapeSequencesCase, SpacesAndAsteriskAfterDotInArguments) {
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(\"t\". x )}"), "SELECT abs(\"t\". x )");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(t./* , */x)}"), "SELECT abs(t./* , */x)");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONCAT(\"t\".* )}"), "SELECT concat(\"t\".* )");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn CONCAT(t.*, 'a')}"), "SELECT concat(t.*, 'a')");
+    ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(t. )}"), "SELECT {fn ABS(t. )}");
+}
+
 TEST(EscapeSequencesCase, TupleIndexesInArguments) {
     ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(t.1)}"), "SELECT abs(t.1)");
     ASSERT_EQ(replaceEscapeSequences("SELECT {fn ABS(\"t\".1 )}"), "SELECT abs(\"t\".1 )");

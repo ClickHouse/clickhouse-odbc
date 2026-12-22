@@ -454,28 +454,36 @@ std::optional<std::string> processDateTime(const StringView seq, Lexer & lex) {
     }
 }
 
-std::optional<std::string> processClickHouseQueryParameter(Token name, const StringView seq, Lexer & lex) {
-    bool emit_space = lex.GetEmitSpaces();
-    lex.SetEmitSpaces(true);
-
-    std::string result = "{" + name.literal.to_string();
+/// Returns a `{name:type}` query parameter as it is written, from its '{' (begin) to its '}', which the caller then
+/// reads. The server puts in the value. So text that only looks like a query parameter, for example JSON text in a
+/// string literal, is not changed either.
+std::optional<std::string> processClickHouseQueryParameter(const char * begin, Lexer & lex) {
     while (lex.Peek().type != Token::RCURLY) {
         const Token tok = lex.Consume();
         if (tok.type == Token::EOS || tok.type == Token::INVALID) {
             return std::nullopt;
         }
-        result += tok.literal.to_string();
     }
-    result += '}';
-    lex.SetEmitSpaces(emit_space);
-    return result;
+    const Token close = lex.Peek();
+    return std::string(begin, close.literal.data() + close.literal.size());
 }
 
 std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexer & lex, const char ** escape_end) {
     std::string result;
 
+    const Token open = lex.Peek();
     if (!lex.Match(Token::LCURLY)) {
         return seq.to_string();
+    }
+
+    // `{}` is not an escape sequence and not a query parameter, but JSON text has it. Keep it as it is.
+    while (lex.Match(Token::SPACE)) {
+    }
+    if (lex.Peek().type == Token::RCURLY) {
+        const Token close = lex.Consume();
+        if (escape_end)
+            *escape_end = close.literal.data() + close.literal.size();
+        return std::string(open.literal.data(), close.literal.data() + close.literal.size());
     }
 
     while (true) {
@@ -525,9 +533,10 @@ std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexe
             default:
                 // Positional query parameters, just like ODBC escape sequences, also wrapped in
                 // curly braces. However they always have a fixed `{name : type}` format, with colon
-                // after the parameter name, which does not happen with ODBC escape sequences.
-                if (tok.type != Token::INVALID && lex.Peek().type == Token::COLON) {
-                    auto processed = processClickHouseQueryParameter(tok, seq, lex);
+                // after the parameter name, which does not happen with ODBC escape sequences. A query parameter is
+                // the whole text in its braces, so no translated part can come before it.
+                if (result.empty() && tok.type != Token::INVALID && lex.Peek().type == Token::COLON) {
+                    auto processed = processClickHouseQueryParameter(open.literal.data(), lex);
                     if (!processed)
                         return std::nullopt;
                     result += *processed;

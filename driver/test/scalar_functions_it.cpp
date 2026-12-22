@@ -1169,8 +1169,19 @@ TEST_F(ScalarFunctionsTest, OperatorsAndQuotedTextInsideFunctionParameters) {
     ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(\"t\".1 )} FROM (SELECT tuple(-2) AS t)"), 2);
     ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(t.1)} FROM (SELECT tuple(-2) AS t)"), 2);
 
+    // Spaces or a comment after the dot of a name, and a '*' after it
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(\"t\". x )} FROM (SELECT -2 AS x) AS t"), 2);
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(t./* , */x)} FROM (SELECT -2 AS x) AS t"), 2);
+    ASSERT_EQ(query<std::string>("SELECT {fn CONCAT(t.* )} FROM (SELECT 'a' AS x, 'b' AS y) AS t"), "ab");
+
     // A line comment that starts in the text of the escape sequence hides the rest of its line
     ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(-2 /* { */)} -- } + 3"), 2);
+}
+
+TEST_F(ScalarFunctionsTest, JsonTextNextToEscapeSequences) {
+    // JSON text in a string literal, and `{}`, reach the server as they are written
+    ASSERT_EQ(query<std::string>("SELECT concat('{\"e\" : \"a\"}', '{}', toString({fn ABS(-1)}))"), "{\"e\" : \"a\"}{}1");
+    ASSERT_EQ(query<std::string>("SELECT concat('{\"e\" : \"a\"}', '{}')"), "{\"e\" : \"a\"}{}");
 }
 
 TEST_F(ScalarFunctionsTest, ComplexFunctionsWithPositionalParameters) {

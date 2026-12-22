@@ -52,6 +52,22 @@ TEST(LexerCase, ParseQuotedText) {
     ASSERT_EQ(tok.literal, "\"t\".`c`.d");
 }
 
+TEST(LexerCase, ParseSpacesAndAsteriskAfterDot) {
+    // The server reads `t. x`, `t./* c */x` and `t.*` as qualified names
+    for (const char * text : {"`abc`. x", "\"t\". x", "t./* c */x", "t.*", "\"t\".*", "t.\n`c`.*"}) {
+        Lexer lex(StringView(text, strlen(text)));
+        const auto tok = lex.Consume();
+        ASSERT_EQ(tok.type, Token::IDENT) << text;
+        ASSERT_EQ(tok.literal.to_string(), text);
+        ASSERT_EQ(lex.Consume().type, Token::EOS) << text;
+    }
+
+    // A '*' ends the name
+    Lexer lex("t.*.a");
+    ASSERT_EQ(lex.Consume().literal, "t.*");
+    ASSERT_EQ(lex.Consume().type, Token::OTHER);
+}
+
 TEST(LexerCase, ParseTupleIndex) {
     Lexer lex("\"t\".1.a.2)");
     auto tok = lex.Consume();
@@ -94,7 +110,7 @@ TEST(LexerCase, ParseSpacesAndComments) {
 }
 
 TEST(LexerCase, ParseInvalid) {
-    for (const char * text : {"'a", "\"a", "`a", "/* a", "$$a", "$tag$a", "abc.", "abc..abc", "`abc`. x", "abc.$t$x"}) {
+    for (const char * text : {"'a", "\"a", "`a", "/* a", "$$a", "$tag$a", "abc.", "abc..abc", "abc. ", "abc./* c */", "abc.$t$x"}) {
         ASSERT_EQ(Lexer(StringView(text, strlen(text))).Consume().type, Token::INVALID) << text;
     }
     ASSERT_EQ(Lexer("$ a").Consume().type, Token::OTHER);
