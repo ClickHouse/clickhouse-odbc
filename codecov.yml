@@ -1,0 +1,15 @@
+# Codecov reads the report that the Code Coverage workflow (.github/workflows/Coverage.yml) uploads.
+# Its checks only inform: they show the coverage of the changed lines (patch) and of the whole driver
+# (project), and they never fail. There is no coverage target yet.
+codecov:
+  # Also report on a PR whose other checks fail.
+  require_ci_to_pass: false
+
+coverage:
+  status:
+    project:
+      default:
+        informational: true
+    patch:
+      default:
+        informational: true

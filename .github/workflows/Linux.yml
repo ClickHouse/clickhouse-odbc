@@ -120,7 +120,7 @@ jobs:
         mkdir -p ${{ github.workspace }}/package
 
     - name: Clone the repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         path: source
         submodules: true
@@ -173,7 +173,7 @@ jobs:
       run: ${{ github.workspace }}/source/test/tls/gen-certs.sh
 
     - name: Start ClickHouse in Docker
-      uses: hoverkraft-tech/compose-action@v2.0.1
+      uses: hoverkraft-tech/compose-action@a4b672ca720989a20a43ebbca654fda8a6aed0c7 # v3.2.4
       with:
         # docker-compose.tls.yml adds the TLS endpoints of the TLS integration tests.
         compose-file: |
@@ -272,7 +272,7 @@ jobs:
 
     - name: Upload the artifacts
       if:  ${{ matrix.odbc_provider == 'UnixODBC' && matrix.build_type == 'Release' }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
           name: clickhouse-odbc-linux-${{ matrix.compiler }}-${{ matrix.odbc_provider }}-${{ matrix.build_type }}
           path: ${{ github.workspace }}/build/clickhouse-odbc-*
@@ -531,7 +531,7 @@ jobs:
 
     steps:
     - name: Download the release build artifact
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: ${{ env.PACKAGE_NAME }}
         path: ${{ github.workspace }}/artifact

@@ -98,13 +98,13 @@ jobs:
         new-item ${{ github.workspace }}/package -itemtype directory
 
     - name: Clone the repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         path: source
         submodules: true
 
     - name: Set up Visual Studio shell
-      uses: egor-tensin/vs-shell@v2
+      uses: egor-tensin/vs-shell@3b829f5acc8082151a836f5a3a179f69336ae1f2 # v2.3.0
       with:
         arch: ${{ matrix.architecture }}
 
@@ -166,7 +166,7 @@ jobs:
       # The server version does not change the build: only the jobs of the main version upload, so that
       # each artifact name is in the run once.
       if: ${{ matrix.clickhouse_version == fromJSON(needs.versions.outputs.main)[0] }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
           name: clickhouse-odbc-windows-${{ matrix.architecture }}-${{ matrix.build_type }}
           path: ${{ github.workspace }}/build/clickhouse-odbc-*
@@ -310,7 +310,7 @@ jobs:
         Get-OdbcDsn -DsnType "System"
 
     - name: Enable WSL
-      uses: Vampire/setup-wsl@v5
+      uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
       with:
           distribution: ${{ matrix.wsl_distribution }}
 
