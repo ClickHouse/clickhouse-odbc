@@ -222,8 +222,8 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
 
     LOG("POST " << request.url << " body=" << prepared_query << " UA=" << connection.buildUserAgentString());
 
-    // True if the URL, or the URL of a redirect, has a `query` parameter (see hasQueryParameter).
-    bool url_has_query_parameter = hasQueryParameter(uri);
+    // With OAuth: true if the URL of a redirect has a `query` parameter (see hasQueryParameter).
+    bool redirect_url_has_query_parameter = false;
 
     // Failed requests are not retried here: once the request has been sent, the server may be
     // executing the query already, and sending it again could execute it twice. curl itself
@@ -260,8 +260,8 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
             if (connection.oauth && (Poco::UTF8::icompare(location.getHost(), uri.getHost()) != 0 || location.getPort() != uri.getPort()))
                 throw std::runtime_error("With OAuth, a redirect to another host or port is not allowed: " + loggable_location);
 
-            if (hasQueryParameter(location))
-                url_has_query_parameter = true;
+            if (connection.oauth && hasQueryParameter(location))
+                redirect_url_has_query_parameter = true;
 
             request.url = location.toString();
         }
@@ -313,7 +313,9 @@ void Statement::sendParamSet(std::unique_ptr<ResultMutator> && mutator) {
         if (rejection == JwtRejection::WithoutExceptionCode) {
             LOG("HTTP status code " << response->getStatus() << " without an exception code of the server, e.g. from a proxy. The driver does not send the request again. The next request gets a new JWT.");
         }
-        else if (isReadOnlyQuery(prepared_query) && !url_has_query_parameter) {
+        // The URL of the connection is checked only here, where the result is used. It is checked
+        // without the `param_` parameters, which cannot be `query`.
+        else if (isReadOnlyQuery(prepared_query) && !redirect_url_has_query_parameter && !hasQueryParameter(connection.getUri())) {
             LOG("The server rejected the ClickHouse JWT, sending the read again with a new one. Received error: " << response->maskCredentials(response->readAll(1 << 20)));
 
             request.url = request_url;
