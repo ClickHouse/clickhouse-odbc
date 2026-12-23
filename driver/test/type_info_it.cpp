@@ -2,7 +2,11 @@
 #include "driver/test/client_test_base.h"
 #include "driver/test/result_set_reader.hpp"
 
+#include <algorithm>
+#include <map>
 #include <optional>
+#include <utility>
+#include <vector>
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
@@ -249,6 +253,7 @@ TEST_F(TypeInfoTest, SQLGetTypeInfoMapping)
 
     SQLSMALLINT num_columns{};
     ODBC_CALL_ON_STMT_THROW(hstmt, SQLNumResultCols(hstmt, &num_columns));
+    ASSERT_EQ(num_columns, static_cast<SQLSMALLINT>(expected_columns.size()));
 
     SQLSMALLINT name_length = 0;
     SQLSMALLINT data_type = 0;
@@ -707,4 +712,134 @@ TEST_F(TypeInfoTest, TimestampTypes)
     EXPECT_TRUE(compareOptionalSqlTimeStamps(reader.getData<SQL_TIMESTAMP_STRUCT>("dt64"), datetime64));
     EXPECT_TRUE(compareOptionalSqlTimeStamps(reader.getData<SQL_TIME_STRUCT>("t"), time));
     // EXPECT_TRUE(compareOptionalSqlTimeStamps(reader.getData<SQL_TIMESTAMP_STRUCT>("t64"), time64));
+}
+
+// Checks the order of the rows of SQLGetTypeInfo. ODBC orders them "by DATA_TYPE and then by how closely the data type
+// maps to the corresponding ODBC SQL data type", and applications such as Power BI use the first type of a DATA_TYPE,
+// for example in CAST. The type info query is a UNION ALL with one branch for each type. From 26.5, when a UNION has more
+// branches than max_threads * max_streams_for_union_step_to_max_threads_ratio (8 by default), the server merges them in a
+// random order. So the connection of these tests runs its queries with max_threads = 1.
+class TypeInfoOrderTest
+    : public ClientTestBase
+{
+public:
+    TypeInfoOrderTest()
+        : ClientTestBase(/*skip_connect = */true)
+    {
+    }
+
+protected:
+    using Row = std::pair<std::string, SQLSMALLINT>; // TYPE_NAME, DATA_TYPE
+
+    void SetUp() override
+    {
+        ClientTestBase::SetUp();
+
+        // The session keeps the setting for the queries of SQLGetTypeInfo. On a cluster, such as ClickHouse Cloud, the
+        // queries of a session can run on another replica, which does not have the setting.
+        connect("DSN=" + TestEnvironment::getInstance().getDSN() + ";AutoSessionId=on");
+        if (std::stoi(*singleStringQuery("SELECT count() FROM system.clusters WHERE cluster = 'default'")) > 1)
+            GTEST_SKIP() << "The tests need a session on one server, and the server is a cluster";
+
+        auto query = fromUTF8<PTChar>("SET max_threads = 1");
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLExecDirect(hstmt, ptcharCast(query.data()), SQL_NTS));
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLFreeStmt(hstmt, SQL_CLOSE));
+        ASSERT_EQ(singleStringQuery("SELECT value FROM system.settings WHERE name = 'max_threads'"), "1");
+    }
+
+    std::vector<Row> getTypeInfo(SQLSMALLINT data_type)
+    {
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetTypeInfo(hstmt, data_type));
+        ResultSetReader reader{hstmt};
+        std::vector<Row> rows;
+        while (reader.fetch())
+            rows.emplace_back(reader.getData<std::string>("TYPE_NAME").value(),
+                              reader.getData<SQLSMALLINT>("DATA_TYPE").value());
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLFreeStmt(hstmt, SQL_CLOSE));
+        return rows;
+    }
+};
+
+// Each call returns the same rows in the same order, sorted by DATA_TYPE.
+TEST_F(TypeInfoOrderTest, SameOrderInEachCall)
+{
+    const auto first = getTypeInfo(SQL_ALL_TYPES);
+    ASSERT_FALSE(first.empty());
+    EXPECT_TRUE(std::is_sorted(first.begin(), first.end(), [](const Row & a, const Row & b) {
+        return a.second < b.second;
+    })) << testing::PrintToString(first);
+
+    // A wrong order shows only in some calls.
+    for (int call = 1; call < 20; ++call) {
+        SCOPED_TRACE(testing::Message() << "call " << call);
+        ASSERT_EQ(getTypeInfo(SQL_ALL_TYPES), first);
+    }
+}
+
+// SQLGetTypeInfo for one DATA_TYPE returns the rows of that DATA_TYPE in SQL_ALL_TYPES, in the same order.
+TEST_F(TypeInfoOrderTest, OneDataTypeMatchesAllTypes)
+{
+    std::map<SQLSMALLINT, std::vector<Row>> rows_per_data_type;
+    for (const auto & row : getTypeInfo(SQL_ALL_TYPES))
+        rows_per_data_type[row.second].push_back(row);
+    ASSERT_FALSE(rows_per_data_type.empty());
+
+    for (const auto & [data_type, rows] : rows_per_data_type) {
+        // SQL_TYPE_NULL has the value of SQL_ALL_TYPES, so it cannot be asked for alone.
+        if (data_type == SQL_ALL_TYPES)
+            continue;
+        SCOPED_TRACE(testing::Message() << "DATA_TYPE " << data_type);
+        EXPECT_EQ(getTypeInfo(data_type), rows);
+    }
+}
+
+// The first type of a DATA_TYPE is the one that maps most closely to the ODBC SQL data type, so a value of that SQL
+// data type keeps its exact value in a cast to it: for example the fraction of a second of SQL_TYPE_TIMESTAMP.
+TEST_F(TypeInfoOrderTest, FirstTypeKeepsValue)
+{
+    struct Case
+    {
+        SQLSMALLINT data_type;
+        std::string value;    // a ClickHouse expression
+        std::string expected; // the value as text
+    };
+
+    // clang-format off
+    const std::vector<Case> cases = {
+        {SQL_VARCHAR,        "'abc'",                                      "abc"},
+        {SQL_TINYINT,        "toInt8(-128)",                               "-128"},
+        {SQL_SMALLINT,       "toInt16(-32768)",                            "-32768"},
+        {SQL_BIGINT,         "toInt64('-9223372036854775808')",            "-9223372036854775808"},
+        {SQL_TYPE_DATE,      "toDate32('1965-04-03')",                     "1965-04-03"},
+        {SQL_TYPE_TIMESTAMP, "toDateTime64('2020-03-25 12:11:22.125', 3)", "2020-03-25 12:11:22.125"},
+    };
+    // clang-format on
+
+    // Applications such as Power BI take the first type of each DATA_TYPE from SQL_ALL_TYPES.
+    std::map<SQLSMALLINT, std::string> first_types;
+    std::map<SQLSMALLINT, int> types_per_data_type;
+    for (const auto & [type_name, data_type] : getTypeInfo(SQL_ALL_TYPES)) {
+        first_types.try_emplace(data_type, type_name);
+        ++types_per_data_type[data_type];
+    }
+
+    // Each DATA_TYPE with more than one type needs a case.
+    for (const auto & [data_type, count] : types_per_data_type) {
+        if (count > 1) {
+            EXPECT_TRUE(std::any_of(cases.begin(), cases.end(), [&](const Case & c) { return c.data_type == data_type; }))
+                << "no case for DATA_TYPE " << data_type << ", which has " << count << " types";
+        }
+    }
+
+    for (const auto & c : cases) {
+        ASSERT_TRUE(first_types.contains(c.data_type)) << "DATA_TYPE " << c.data_type;
+        const auto & type_name = first_types.at(c.data_type);
+        SCOPED_TRACE(testing::Message() << "DATA_TYPE " << c.data_type << ", first type " << type_name);
+        try {
+            EXPECT_EQ(singleStringQuery("SELECT toString(CAST(" + c.value + " AS " + type_name + "))"), c.expected);
+        }
+        catch (const std::exception & e) {
+            ADD_FAILURE() << e.what();
+        }
+    }
 }
