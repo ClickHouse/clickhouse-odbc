@@ -81,6 +81,8 @@ A change of ODBC behavior that applications can see is drift when the docs do no
 - the ODBC functions, attributes, attribute values and escape sequences that the driver supports, and the ones that it does not support;
 - the SQLSTATE of an error that an application can handle.
 
+Report such a choice only when common applications or BI tools depend on it, as in the list above. A fix for a rare form of query is not drift, also when the specification does not cover the case. Examples are how the driver finds escape sequences and parameter markers in the inline data after `FORMAT`, in string literals, in heredocs and in comments, and what it does with an unknown function inside an escape sequence.
+
 Report the drift against the "ODBC conformance" section of `docs/index.mdx`, in the subsection of its topic, for example "Type mapping". While the section or the subsection does not exist, the PR adds it, with at least what the PR changes. Later PRs update it.
 
 A fix that only makes the driver follow the specification is not drift when the docs say nothing else: the specification describes the behavior. When the docs describe the old behavior or list it as a limitation, report the claim that is now wrong.
