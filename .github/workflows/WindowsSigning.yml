@@ -53,8 +53,16 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         path: source
-        submodules: true
         persist-credentials: false
+
+    - name: Fetch the submodules
+      # Not `submodules: true` of actions/checkout: it fetches them only once (see the script).
+      timeout-minutes: 30
+      shell: bash
+      working-directory: source
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: bash .github/scripts/fetch-submodules.sh
 
     - name: Set up Visual Studio shell
       uses: egor-tensin/vs-shell@3b829f5acc8082151a836f5a3a179f69336ae1f2 # v2.3.0

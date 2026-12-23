@@ -98,8 +98,15 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         path: source
-        submodules: true
         persist-credentials: false
+
+    - name: Fetch the submodules
+      # Not `submodules: true` of actions/checkout: it fetches them only once (see the script).
+      timeout-minutes: 30
+      working-directory: source
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+      run: bash .github/scripts/fetch-submodules.sh
 
     - name: Install dependencies - Common
       run: |
