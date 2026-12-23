@@ -2,7 +2,11 @@
 #include "driver/test/client_test_base.h"
 #include "driver/test/result_set_reader.hpp"
 
+#include <algorithm>
+#include <map>
 #include <optional>
+#include <utility>
+#include <vector>
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
@@ -249,6 +253,7 @@ TEST_F(TypeInfoTest, SQLGetTypeInfoMapping)
 
     SQLSMALLINT num_columns{};
     ODBC_CALL_ON_STMT_THROW(hstmt, SQLNumResultCols(hstmt, &num_columns));
+    ASSERT_EQ(num_columns, static_cast<SQLSMALLINT>(expected_columns.size()));
 
     SQLSMALLINT name_length = 0;
     SQLSMALLINT data_type = 0;
@@ -707,4 +712,200 @@ TEST_F(TypeInfoTest, TimestampTypes)
     EXPECT_TRUE(compareOptionalSqlTimeStamps(reader.getData<SQL_TIMESTAMP_STRUCT>("dt64"), datetime64));
     EXPECT_TRUE(compareOptionalSqlTimeStamps(reader.getData<SQL_TIME_STRUCT>("t"), time));
     // EXPECT_TRUE(compareOptionalSqlTimeStamps(reader.getData<SQL_TIMESTAMP_STRUCT>("t64"), time64));
+}
+
+// Checks the order of the rows of SQLGetTypeInfo. ODBC orders them "by DATA_TYPE and then by how closely the data type
+// maps to the corresponding ODBC SQL data type", and applications such as Power BI use the first type of a DATA_TYPE,
+// for example in CAST. The type info query is a UNION ALL with one branch for each type. From 26.5, the server merges the
+// branches in a random order when they are more than the stream limit of the UNION. The limit is the smaller of
+// max_streams_for_union_step (0 by default) and max_threads * max_streams_for_union_step_to_max_threads_ratio (the ratio
+// is 8 by default), and 0 is no limit. So on a single server, these tests run their queries with max_threads = 1 and the
+// ratio 8. On a cluster, they run with the settings of the server.
+class TypeInfoOrderTest
+    : public ClientTestBase
+{
+public:
+    TypeInfoOrderTest()
+        : ClientTestBase(/*skip_connect = */true)
+    {
+    }
+
+protected:
+    struct Row
+    {
+        std::string type_name;
+        SQLSMALLINT data_type{};
+        std::vector<std::optional<std::string>> values; // all the columns of the row, as text
+
+        bool operator==(const Row &) const = default;
+
+        friend void PrintTo(const Row & row, std::ostream * os)
+        {
+            *os << row.type_name << " (" << row.data_type << ")";
+        }
+    };
+
+    void SetUp() override
+    {
+        ClientTestBase::SetUp();
+
+        const auto dsn = "DSN=" + TestEnvironment::getInstance().getDSN();
+        connect(dsn);
+
+        // On a cluster, such as ClickHouse Cloud, a query of a session can run on another replica, which does not have the
+        // settings of the session. So on a cluster, the tests run with the settings of the server.
+        if (std::stoi(*singleStringQuery("SELECT count() FROM system.clusters WHERE cluster = 'default'")) > 1)
+            return;
+
+        // The session keeps the settings for the queries of SQLGetTypeInfo.
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLFreeHandle(SQL_HANDLE_STMT, hstmt));
+        hstmt = nullptr;
+        ODBC_CALL_ON_DBC_THROW(hdbc, SQLDisconnect(hdbc));
+        connect(dsn + ";AutoSessionId=on");
+
+        execute("SET max_threads = 1");
+        // A server before 26.5 does not have the setting, and keeps the order of the branches.
+        if (singleStringQuery("SELECT count() FROM system.settings WHERE name = 'max_streams_for_union_step_to_max_threads_ratio'") != "1")
+            return;
+        execute("SET max_streams_for_union_step_to_max_threads_ratio = 8");
+
+        // A setting in the URL of the DSN replaces the setting of the session, so check the limits that the queries get.
+        // A limit of 0 is no limit.
+        const auto setting = [&](const std::string & name) {
+            return std::stod(singleStringQuery("SELECT toFloat64(getSetting('" + name + "'))").value());
+        };
+        const auto threads_limit = setting("max_threads") * setting("max_streams_for_union_step_to_max_threads_ratio");
+        const auto step_limit = setting("max_streams_for_union_step");
+        const auto branches = static_cast<double>(getTypeInfo(SQL_ALL_TYPES).size());
+        ASSERT_TRUE((threads_limit > 0 && threads_limit < branches) || (step_limit > 0 && step_limit < branches))
+            << "The settings let the server keep the order of the " << branches << " branches of the type info query: "
+            << "max_threads * max_streams_for_union_step_to_max_threads_ratio = " << threads_limit
+            << ", max_streams_for_union_step = " << step_limit;
+    }
+
+    void execute(const std::string & query)
+    {
+        auto encoded = fromUTF8<PTChar>(query);
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLExecDirect(hstmt, ptcharCast(encoded.data()), SQL_NTS));
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLFreeStmt(hstmt, SQL_CLOSE));
+    }
+
+    std::vector<Row> getTypeInfo(SQLSMALLINT data_type)
+    {
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetTypeInfo(hstmt, data_type));
+        SQLSMALLINT num_columns{};
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLNumResultCols(hstmt, &num_columns));
+
+        std::vector<Row> rows;
+        while (true) {
+            const auto rc = SQLFetch(hstmt);
+            if (rc == SQL_NO_DATA)
+                break;
+            ODBC_CALL_ON_STMT_THROW(hstmt, rc);
+
+            Row row;
+            for (SQLSMALLINT column = 1; column <= num_columns; ++column) {
+                std::basic_string<PTChar> value(1024, '\0');
+                SQLLEN indicator = 0;
+                ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetData(hstmt, column, getCTypeFor<SQLTCHAR*>(), value.data(),
+                    static_cast<SQLLEN>(value.size() * sizeof(PTChar)), &indicator));
+                if (indicator == SQL_NULL_DATA) {
+                    row.values.emplace_back(std::nullopt);
+                } else {
+                    value.resize(indicator / sizeof(PTChar));
+                    row.values.emplace_back(toUTF8(value));
+                }
+            }
+            row.type_name = row.values.at(0).value();
+            row.data_type = static_cast<SQLSMALLINT>(std::stoi(row.values.at(1).value()));
+            rows.push_back(std::move(row));
+        }
+        ODBC_CALL_ON_STMT_THROW(hstmt, SQLFreeStmt(hstmt, SQL_CLOSE));
+        return rows;
+    }
+};
+
+// Each call returns the same rows in the same order, sorted by DATA_TYPE.
+TEST_F(TypeInfoOrderTest, SameOrderInEachCall)
+{
+    const auto first = getTypeInfo(SQL_ALL_TYPES);
+    ASSERT_FALSE(first.empty());
+    EXPECT_TRUE(std::is_sorted(first.begin(), first.end(), [](const Row & a, const Row & b) {
+        return a.data_type < b.data_type;
+    })) << testing::PrintToString(first);
+
+    // A wrong order shows only in some calls.
+    for (int call = 1; call < 20; ++call) {
+        SCOPED_TRACE(testing::Message() << "call " << call);
+        ASSERT_EQ(getTypeInfo(SQL_ALL_TYPES), first);
+    }
+}
+
+// SQLGetTypeInfo for one DATA_TYPE returns the rows of that DATA_TYPE in SQL_ALL_TYPES, with the same values and in the
+// same order.
+TEST_F(TypeInfoOrderTest, OneDataTypeMatchesAllTypes)
+{
+    std::map<SQLSMALLINT, std::vector<Row>> rows_per_data_type;
+    for (const auto & row : getTypeInfo(SQL_ALL_TYPES))
+        rows_per_data_type[row.data_type].push_back(row);
+    ASSERT_FALSE(rows_per_data_type.empty());
+
+    for (const auto & [data_type, rows] : rows_per_data_type) {
+        // SQL_TYPE_NULL has the value of SQL_ALL_TYPES, so it cannot be asked for alone.
+        if (data_type == SQL_ALL_TYPES)
+            continue;
+        SCOPED_TRACE(testing::Message() << "DATA_TYPE " << data_type);
+        EXPECT_EQ(getTypeInfo(data_type), rows);
+    }
+}
+
+// The first type of a DATA_TYPE is the one that maps most closely to the ODBC SQL data type, so a value of that SQL
+// data type keeps its exact value in a cast to it: for example the fraction of a second of SQL_TYPE_TIMESTAMP.
+TEST_F(TypeInfoOrderTest, FirstTypeKeepsValue)
+{
+    struct Case
+    {
+        SQLSMALLINT data_type;
+        std::string value;    // a ClickHouse expression
+        std::string expected; // the value as text
+    };
+
+    // clang-format off
+    const std::vector<Case> cases = {
+        {SQL_VARCHAR,        "'abc'",                                      "abc"},
+        {SQL_TINYINT,        "toInt8(-128)",                               "-128"},
+        {SQL_SMALLINT,       "toInt16(-32768)",                            "-32768"},
+        {SQL_BIGINT,         "toInt64('-9223372036854775808')",            "-9223372036854775808"},
+        {SQL_TYPE_DATE,      "toDate32('1965-04-03')",                     "1965-04-03"},
+        {SQL_TYPE_TIMESTAMP, "toDateTime64('2020-03-25 12:11:22.125', 3)", "2020-03-25 12:11:22.125"},
+    };
+    // clang-format on
+
+    // Applications such as Power BI take the first type of each DATA_TYPE from SQL_ALL_TYPES.
+    std::map<SQLSMALLINT, std::string> first_types;
+    std::map<SQLSMALLINT, int> types_per_data_type;
+    for (const auto & row : getTypeInfo(SQL_ALL_TYPES)) {
+        first_types.try_emplace(row.data_type, row.type_name);
+        ++types_per_data_type[row.data_type];
+    }
+
+    // Each DATA_TYPE with more than one type needs a case.
+    for (const auto & [data_type, count] : types_per_data_type) {
+        if (count > 1) {
+            EXPECT_TRUE(std::any_of(cases.begin(), cases.end(), [&](const Case & c) { return c.data_type == data_type; }))
+                << "no case for DATA_TYPE " << data_type << ", which has " << count << " types";
+        }
+    }
+
+    for (const auto & c : cases) {
+        ASSERT_TRUE(first_types.contains(c.data_type)) << "DATA_TYPE " << c.data_type;
+        const auto & type_name = first_types.at(c.data_type);
+        SCOPED_TRACE(testing::Message() << "DATA_TYPE " << c.data_type << ", first type " << type_name);
+        try {
+            EXPECT_EQ(singleStringQuery("SELECT toString(CAST(" + c.value + " AS " + type_name + "))"), c.expected);
+        }
+        catch (const std::exception & e) {
+            ADD_FAILURE() << e.what();
+        }
+    }
 }
