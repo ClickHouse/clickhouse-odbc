@@ -8,6 +8,8 @@
 #include "driver/escaping/escape_sequences.h"
 #include "driver/escaping/lexer.h"
 
+#include <Parsers/Lexer.h>
+
 #include <charconv>
 #include <iostream>
 #include <optional>
@@ -565,11 +567,27 @@ std::optional<std::string> processEscapeSequences(const StringView seq) {
     }
     if (rest_lex.Peek().type != Token::EOS)
         return std::nullopt;
-    // The parser copies an escape sequence that it does not know as it is. That copy has the text after the '}'
-    // already, so the escape sequence is kept unchanged.
-    if (!rest.empty() && processed->find(seq.data(), 0, seq.size()) != std::string::npos)
+    // The parser copies an escape sequence that it does not know as it is, with the whole text of the escape
+    // sequence around it (and the text after the '}'). So when the unknown one is in another escape sequence,
+    // the outer escape sequence is kept unchanged too.
+    if (processed->find(seq.data(), 0, seq.size()) != std::string::npos)
         return seq.to_string();
     return *processed + rest.to_string();
+}
+
+/// Whether the token is a string, a quoted name, a heredoc or a comment. Braces in them are data, not escapes.
+/// The lexer returns a heredoc only with its closing tag, and an unclosed string, quoted name or comment as an
+/// error token, so those are scanned as before.
+bool isLiteralOrComment(const DB::Token & token) {
+    switch (token.type) {
+        case DB::TokenType::StringLiteral:
+        case DB::TokenType::QuotedIdentifier:
+        case DB::TokenType::HereDoc:
+        case DB::TokenType::Comment:
+            return true;
+        default:
+            return false;
+    }
 }
 
 } // namespace
@@ -581,7 +599,19 @@ std::string replaceEscapeSequences(const std::string & query) {
     int level = 0;
     std::string ret;
 
+    // The query is read with the SQL lexer of ClickHouse, so that a literal or a comment is skipped as a whole.
+    DB::Lexer lexer(p, end);
+    DB::Token token = lexer.nextToken();
+
     while (p != end) {
+        while (!token.isEnd() && token.end <= p)
+            token = lexer.nextToken();
+
+        if (token.begin == p && isLiteralOrComment(token)) {
+            p = token.end;
+            continue;
+        }
+
         switch (*p) {
             case '{':
                 if (level == 0) {
