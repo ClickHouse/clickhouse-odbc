@@ -311,7 +311,9 @@ jobs:
       run: |
         timestamp=$(date +%s%3N)
         database="test${timestamp}_odbc"
-        database="test${timestamp}_odbc_linux_${{ matrix.architecture }}_${{ matrix.build_type }}"
+        # `if not exists` below does not fail when another job has the same name, so the name must be unique.
+        # The compiler tells the Clang job from the GCC job. The run ID and the attempt tell two runs apart.
+        database="test${timestamp}_odbc_linux_${{ matrix.compiler }}_${{ matrix.architecture }}_${{ matrix.build_type }}_${{ github.run_id }}_${{ github.run_attempt }}"
         echo "TEST_DATABASE=$database" >> $GITHUB_ENV
 
         # A failed request is sent again. With `if not exists`, the second request does not fail when the
