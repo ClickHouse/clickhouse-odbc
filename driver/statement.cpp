@@ -299,12 +299,14 @@ void Statement::extractParametersinfo() {
     // Replace each parameter marker (? or @name) with a placeholder, and populate 'parameters'.
     // The lexer of ClickHouse finds the markers, so a ? or an @ in a string, a quoted name, a
     // heredoc or a comment is not a marker. A marker right after a backslash is not a marker.
+    // The inline data of INSERT ... FORMAT <name> is not SQL, so the scan stops where it starts.
     std::string marked_query;
     marked_query.reserve(query.size());
     std::size_t copied_up_to = 0;
 
     const char * const query_begin = query.data();
-    DB::Lexer lexer(query_begin, query_begin + query.size());
+    const auto inline_data_begin = findInsertFormatData(query);
+    DB::Lexer lexer(query_begin, query_begin + inline_data_begin.value_or(query.size()));
     const char * escaped_token_begin = nullptr;
 
     for (auto token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken()) {

@@ -8,6 +8,9 @@
 #include "driver/escaping/escape_sequences.h"
 #include "driver/escaping/lexer.h"
 
+#include <Parsers/Lexer.h>
+
+#include <cctype>
 #include <charconv>
 #include <iostream>
 #include <optional>
@@ -572,9 +575,188 @@ std::optional<std::string> processEscapeSequences(const StringView seq) {
     return *processed + rest.to_string();
 }
 
-} // namespace
+/// Reads the significant tokens of a query with the lexer of ClickHouse, skipping whitespace and comments.
+/// SQL keywords are ASCII: fold their case without the locale, which can map 'i' to another letter.
+char asciiUpper(char c) {
+    return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+}
 
-std::string replaceEscapeSequences(const std::string & query) {
+class TokenCursor {
+public:
+    explicit TokenCursor(const std::string & query)
+        : lexer(query.data(), query.data() + query.size())
+    {
+        next();
+    }
+
+    const DB::Token & get() const { return token; }
+
+    /// The end of the query, or text the lexer cannot read.
+    bool atEnd() const { return token.isEnd() || token.isError(); }
+
+    void next() {
+        last_end = token.end;
+        do {
+            token = lexer.nextToken();
+        } while (!token.isEnd() && !token.isError() && !token.isSignificant());
+    }
+
+    /// Whether the current token is the keyword, which is written in upper case.
+    bool isKeyword(const char * keyword) const {
+        if (token.type != DB::TokenType::BareWord)
+            return false;
+
+        std::size_t i = 0;
+        for (const char * p = token.begin; p != token.end; ++p, ++i) {
+            if (keyword[i] == '\0' || asciiUpper(*p) != keyword[i])
+                return false;
+        }
+        return keyword[i] == '\0';
+    }
+
+    bool is(DB::TokenType type) const { return token.type == type; }
+
+    bool isName() const { return is(DB::TokenType::BareWord) || is(DB::TokenType::QuotedIdentifier); }
+
+    /// Moves past a name: a word, a quoted name, or a query parameter such as {table:Identifier}.
+    bool skipName() {
+        if (isName()) {
+            next();
+            return true;
+        }
+        if (!is(DB::TokenType::OpeningCurlyBrace))
+            return false;
+        do {
+            next();
+            if (atEnd())
+                return false;
+        } while (!is(DB::TokenType::ClosingCurlyBrace));
+        next();
+        return true;
+    }
+
+    /// Moves past the value of a setting: a literal, a parameter (?, @name or {name:Type}), or a
+    /// bracketed literal.
+    bool skipSettingValue() {
+        if (is(DB::TokenType::Minus) || is(DB::TokenType::Plus))
+            next();
+        if (is(DB::TokenType::Number) || is(DB::TokenType::StringLiteral) || is(DB::TokenType::BareWord)
+            || is(DB::TokenType::QuestionMark)) {
+            next();
+            return true;
+        }
+        if (is(DB::TokenType::At)) {
+            next();
+            if (!is(DB::TokenType::BareWord))
+                return false;
+            next();
+            return true;
+        }
+        if (is(DB::TokenType::OpeningCurlyBrace))
+            return skipName();
+        if (is(DB::TokenType::OpeningRoundBracket))
+            return skipBrackets();
+        if (is(DB::TokenType::OpeningSquareBracket)) {
+            std::size_t depth = 0;
+            do {
+                if (atEnd())
+                    return false;
+                if (is(DB::TokenType::OpeningSquareBracket))
+                    ++depth;
+                else if (is(DB::TokenType::ClosingSquareBracket))
+                    --depth;
+                next();
+            } while (depth > 0);
+            return true;
+        }
+        return false;
+    }
+
+    /// Moves past name = value, ... of a SETTINGS clause, the cursor being after SETTINGS.
+    bool skipSettings() {
+        while (true) {
+            if (!isName())
+                return false;
+            next();
+            if (!is(DB::TokenType::Equals))
+                return false;
+            next();
+            if (!skipSettingValue())
+                return false;
+            if (!is(DB::TokenType::Comma))
+                return true;
+            next();
+        }
+    }
+
+    /// Moves past the bracket the cursor is on and the matching closing bracket.
+    bool skipBrackets() {
+        std::size_t depth = 0;
+        do {
+            if (atEnd())
+                return false;
+            if (is(DB::TokenType::OpeningRoundBracket))
+                ++depth;
+            else if (is(DB::TokenType::ClosingRoundBracket))
+                --depth;
+            next();
+        } while (depth > 0);
+        return true;
+    }
+
+    /// The end of the token before the current one.
+    const char * lastEnd() const { return last_end; }
+
+private:
+    DB::Lexer lexer;
+    DB::Token token;
+    const char * last_end = nullptr;
+};
+
+/// The text of a name token, with the quotes of a quoted name removed and its escapes decoded.
+std::string nameText(const DB::Token & name) {
+    std::string text(name.begin, name.end);
+    if (name.type != DB::TokenType::QuotedIdentifier)
+        return text;
+
+    static const std::string left_double_quote = "\xE2\x80\x9C";
+    if (text.compare(0, left_double_quote.size(), left_double_quote) == 0) {
+        // “name”: no escapes.
+        return text.size() >= 6 ? text.substr(3, text.size() - 6) : std::string();
+    }
+
+    if (text.size() < 2)
+        return std::string();
+
+    const char quote = text.front();
+    std::string decoded;
+    for (std::size_t i = 1; i + 1 < text.size(); ++i) {
+        char c = text[i];
+        if (c == '\\' && i + 2 < text.size()) {
+            c = text[++i];
+            if (c == 'x' && i + 3 < text.size() && std::isxdigit(static_cast<unsigned char>(text[i + 1]))
+                && std::isxdigit(static_cast<unsigned char>(text[i + 2]))) {
+                c = static_cast<char>(std::stoi(text.substr(i + 1, 2), nullptr, 16));
+                i += 2;
+            }
+        } else if (c == quote && i + 2 < text.size() && text[i + 1] == quote) {
+            ++i; // A doubled quote.
+        }
+        decoded += c;
+    }
+    return decoded;
+}
+
+/// Whether the format name is Values, whose data is SQL.
+bool isValuesFormat(const DB::Token & name) {
+    std::string value = nameText(name);
+    for (auto & c : value)
+        c = asciiUpper(c);
+
+    return value == "VALUES";
+}
+
+std::string replaceEscapeSequencesInSql(const std::string & query) {
     const char * p = query.c_str();
     const char * end = p + query.size();
     const char * st = p;
@@ -618,4 +800,164 @@ std::string replaceEscapeSequences(const std::string & query) {
     }
 
     return ret;
+}
+
+} // namespace
+
+std::optional<std::size_t> findInsertFormatData(const std::string & query) {
+    // The order of the clauses follows ParserInsertQuery of the server:
+    // [WITH ...] INSERT INTO [TABLE] {[db.]table | FUNCTION f(...) [PARTITION BY expr]} [(columns)]
+    // [RETURNING (...)] [SETTINGS ...] {VALUES | FORMAT name | SELECT ... | FROM INFILE ...}
+    TokenCursor cursor(query);
+
+    if (cursor.isKeyword("WITH")) {
+        // INSERT or SELECT right after AS, or right before AS, is the name of a WITH element.
+        bool after_as = false;
+        while (!cursor.atEnd()) {
+            if ((cursor.isKeyword("INSERT") || cursor.isKeyword("SELECT")) && !after_as) {
+                TokenCursor following = cursor;
+                following.next();
+                if (!following.isKeyword("AS"))
+                    break;
+            }
+            after_as = cursor.isKeyword("AS");
+            if (cursor.is(DB::TokenType::OpeningRoundBracket)) {
+                if (!cursor.skipBrackets())
+                    return std::nullopt;
+            }
+            else {
+                cursor.next();
+            }
+        }
+    }
+
+    if (!cursor.isKeyword("INSERT"))
+        return std::nullopt;
+    cursor.next();
+
+    if (!cursor.isKeyword("INTO"))
+        return std::nullopt;
+    cursor.next();
+
+    if (cursor.isKeyword("TABLE"))
+        cursor.next();
+
+    if (cursor.isKeyword("FUNCTION")) {
+        cursor.next();
+        if (!cursor.isName())
+            return std::nullopt;
+        cursor.next();
+        if (!cursor.is(DB::TokenType::OpeningRoundBracket) || !cursor.skipBrackets())
+            return std::nullopt;
+
+        if (cursor.isKeyword("PARTITION")) {
+            cursor.next();
+            if (!cursor.isKeyword("BY"))
+                return std::nullopt;
+            cursor.next();
+
+            // The expression ends at the next clause. Its first token is always part of it, so a
+            // column named format or select doesn't end it.
+            if (cursor.is(DB::TokenType::OpeningRoundBracket)) {
+                if (!cursor.skipBrackets())
+                    return std::nullopt;
+            }
+            else if (!cursor.atEnd()) {
+                cursor.next();
+            }
+            while (
+                !cursor.atEnd() &&
+                !cursor.isKeyword("SETTINGS") &&
+                !cursor.isKeyword("FORMAT") &&
+                !cursor.isKeyword("VALUES") &&
+                !cursor.isKeyword("SELECT")
+            ) {
+                if (cursor.is(DB::TokenType::OpeningRoundBracket)) {
+                    if (!cursor.skipBrackets())
+                        return std::nullopt;
+                }
+                else {
+                    cursor.next();
+                }
+            }
+        }
+    }
+    else {
+        if (!cursor.skipName())
+            return std::nullopt;
+
+        if (cursor.is(DB::TokenType::Dot)) {
+            cursor.next();
+            if (!cursor.skipName())
+                return std::nullopt;
+        }
+    }
+
+    if (cursor.is(DB::TokenType::OpeningRoundBracket)) {
+        // A column list, or a SELECT in brackets.
+        TokenCursor after_bracket = cursor;
+        after_bracket.next();
+        if (!cursor.skipBrackets())
+            return std::nullopt;
+
+        // (select) or (with) can be a column list: only FORMAT and the clauses before it tell.
+        if (
+            (after_bracket.isKeyword("SELECT") || after_bracket.isKeyword("WITH") ||
+             after_bracket.is(DB::TokenType::OpeningRoundBracket)) &&
+            !cursor.isKeyword("FORMAT") && !cursor.isKeyword("SETTINGS") && !cursor.isKeyword("RETURNING")
+        ) {
+            return std::nullopt;
+        }
+    }
+
+    if (cursor.isKeyword("RETURNING")) {
+        cursor.next();
+        if (!cursor.is(DB::TokenType::OpeningRoundBracket) || !cursor.skipBrackets())
+            return std::nullopt;
+    }
+
+    if (cursor.isKeyword("SETTINGS")) {
+        cursor.next();
+        if (!cursor.skipSettings())
+            return std::nullopt;
+    }
+
+    if (!cursor.isKeyword("FORMAT"))
+        return std::nullopt;
+    cursor.next();
+
+    // A format is never named like a clause: FORMAT here is then a name in the clause before it.
+    if (!cursor.isName() || isValuesFormat(cursor.get()) || cursor.isKeyword("SELECT") ||
+        cursor.isKeyword("WITH") || cursor.isKeyword("VALUES") || cursor.isKeyword("SETTINGS"))
+        return std::nullopt;
+
+    auto data_begin = static_cast<std::size_t>(cursor.get().end - query.data());
+
+    // With allow_settings_after_format_in_insert, a SETTINGS clause can follow the format name.
+    TokenCursor after_format = cursor;
+    after_format.next();
+    if (after_format.isKeyword("SETTINGS")) {
+        after_format.next();
+        if (after_format.skipSettings()) {
+            // The data starts after the last setting value. A clause that doesn't parse as
+            // settings is data, as without that setting.
+            data_begin = static_cast<std::size_t>(after_format.lastEnd() - query.data());
+        }
+    }
+
+    return data_begin;
+}
+
+std::string replaceEscapeSequences(const std::string & query) {
+    const auto data_begin = findInsertFormatData(query);
+    if (!data_begin)
+        return replaceEscapeSequencesInSql(query);
+
+    // The inline data of INSERT ... FORMAT <name> is not SQL: send it as it is.
+    const auto sql = query.substr(0, *data_begin);
+    const auto replaced = replaceEscapeSequencesInSql(sql);
+    if (replaced == sql)
+        return query;
+
+    return replaced + query.substr(*data_begin);
 }
