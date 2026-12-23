@@ -260,6 +260,9 @@ function (declare_odbc_test_targets libname UNICODE)
         target_link_libraries (${libname}-client-it PRIVATE ODBC::App)
     endif()
 
+    # gtest_main.cpp: CH_ODBC_TEST_CONNECTION_POOLING needs the Driver Manager.
+    target_compile_definitions (${libname}-client-it PRIVATE CH_ODBC_TEST_WITH_DRIVER_MANAGER)
+
     target_include_directories (${libname}-client-it
         PRIVATE ${PROJECT_BINARY_DIR}
         PRIVATE ${PROJECT_SOURCE_DIR}
@@ -356,6 +359,8 @@ function (declare_odbc_test_targets libname UNICODE)
             target_link_libraries (${tls-it-target} PRIVATE ODBC::App)
         endif()
 
+        target_compile_definitions (${tls-it-target} PRIVATE CH_ODBC_TEST_WITH_DRIVER_MANAGER)
+
         target_include_directories (${tls-it-target}
             PRIVATE ${PROJECT_BINARY_DIR}
             PRIVATE ${PROJECT_SOURCE_DIR}
@@ -403,6 +408,8 @@ function (declare_odbc_test_targets libname UNICODE)
         if (OS_WINDOWS)
             target_link_libraries (${nano-it-target} PRIVATE ODBC::Driver)
         endif ()
+
+        target_compile_definitions (${nano-it-target} PRIVATE CH_ODBC_TEST_WITH_DRIVER_MANAGER)
 
         target_include_directories (${nano-it-target}
             PRIVATE ${PROJECT_BINARY_DIR} # for driver/platform/config_cmake.h

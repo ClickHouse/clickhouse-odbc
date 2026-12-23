@@ -1,6 +1,8 @@
 #include "driver/test/gtest_env.h"
 
+#include <cstdlib>
 #include <stdexcept>
+#include <string_view>
 
 TestEnvironment * TestEnvironment::environment_ = nullptr;
 
@@ -31,3 +33,8 @@ const std::string & TestEnvironment::getDSN() {
 
     return command_line_params_[0];
 };
+
+bool TestEnvironment::connectionPooling() {
+    const char * value = std::getenv("CH_ODBC_TEST_CONNECTION_POOLING");
+    return value != nullptr && *value != '\0' && std::string_view(value) != "0";
+}
