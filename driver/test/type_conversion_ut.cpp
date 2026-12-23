@@ -1,7 +1,11 @@
 #include "driver/utils/type_info.h"
+#include "driver/test/common_utils.h"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <ctime>
+#include <optional>
 #include <string>
 #include <tuple>
 
@@ -154,3 +158,81 @@ TEST(FloatToNumeric, Convert) {
     EXPECT_EQ(convert(1000000.0, 0), "1000000");
     EXPECT_EQ(convert(1e-300, 0), "0");
 }
+
+// A RowBinaryWithNamesAndTypes Date is the number of days since 1970-01-01, with no time zone. The parameter is the
+// local time zone, as a POSIX TZ string, because the Microsoft C runtime does not know the IANA names.
+class DateAsIntConversion
+    : public ::testing::TestWithParam<std::string>
+{
+protected:
+    virtual void SetUp() override {
+        orig_local_tz = get_env_var("TZ");
+        setLocalTimeZone(GetParam());
+    }
+
+    virtual void TearDown() override {
+        setLocalTimeZone(orig_local_tz);
+    }
+
+private:
+    static void setLocalTimeZone(const std::optional<std::string> & tz) {
+        setEnvVar("TZ", tz);
+#ifdef _win_
+        _putenv_s("TZ", tz.value_or("").c_str());
+        _tzset();
+#else
+        tzset(); // localtime_r() reads TZ again only after tzset()
+#endif
+    }
+
+    std::optional<std::string> orig_local_tz{};
+};
+
+TEST_P(DateAsIntConversion, Convert) {
+    struct Case {
+        std::uint16_t days;
+        SQL_DATE_STRUCT expected;
+        std::string expected_str;
+    };
+
+    const Case cases[] = {
+        {0,     {1970, 1, 1},  "1970-01-01"},
+        {11016, {2000, 2, 29}, "2000-02-29"},
+        {18263, {2020, 1, 2},  "2020-01-02"},
+        {47540, {2100, 2, 28}, "2100-02-28"},
+        {47541, {2100, 3, 1},  "2100-03-01"},
+        {65535, {2149, 6, 6},  "2149-06-06"},
+    };
+
+    const std::string server_timezone = "UTC";
+
+    for (const auto & c : cases) {
+        WireTypeDateAsInt src(server_timezone);
+        src.value = c.days;
+
+        DataSourceType<DataSourceTypeId::Date> date;
+        value_manip::from_value<WireTypeDateAsInt>::template to_value<decltype(date)>::convert(src, date);
+        EXPECT_EQ(date.value.year, c.expected.year) << "days: " << c.days;
+        EXPECT_EQ(date.value.month, c.expected.month) << "days: " << c.days;
+        EXPECT_EQ(date.value.day, c.expected.day) << "days: " << c.days;
+
+        std::string str;
+        value_manip::to_null(str);
+        value_manip::from_value<WireTypeDateAsInt>::template to_value<std::string>::convert(src, str);
+        EXPECT_EQ(str, c.expected_str) << "days: " << c.days;
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(TypeConversion, DateAsIntConversion,
+    ::testing::Values(
+        "UTC0",
+        "EST5EDT",
+        "PST8PDT",
+        "JST-9"
+    ),
+    [] (const auto & param_info) {
+        auto name = param_info.param;
+        std::replace(name.begin(), name.end(), '-', '_');
+        return name;
+    }
+);

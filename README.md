@@ -140,7 +140,7 @@ The list of parameters in the query string of the URL that are also recognized b
 | `cast_keep_nullable` | set by `SqlCompatibilitySettings` | When it is not empty, the driver does not add `cast_keep_nullable=1` for `SqlCompatibilitySettings` |
 | `prefer_column_name_to_alias` | set by `SqlCompatibilitySettings` | When it is not empty, the driver does not add `prefer_column_name_to_alias=1` for `SqlCompatibilitySettings` |
 
-Note, that currently there is a difference in timezone handling between `ODBCDriver2` and `RowBinaryWithNamesAndTypes` formats: in `ODBCDriver2` date and time values are presented to the ODBC application in server's timezone, wherease in `RowBinaryWithNamesAndTypes` they are converted to local timezone. This behavior will be changed/parametrized in future. If server and ODBC application timezones are the same, date and time values handling will effectively be identical between these two formats.
+Note, that currently there is a difference in timezone handling between `ODBCDriver2` and `RowBinaryWithNamesAndTypes` formats: in `ODBCDriver2` `DateTime` and `DateTime64` values are presented to the ODBC application in server's timezone, wherease in `RowBinaryWithNamesAndTypes` they are converted to local timezone. This behavior will be changed/parametrized in future. If server and ODBC application timezones are the same, `DateTime` and `DateTime64` values handling will effectively be identical between these two formats. A `Date` value has no timezone: both formats give the same date in any timezone.
 
 ### Connection pooling
 
