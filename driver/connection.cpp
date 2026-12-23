@@ -246,6 +246,8 @@ void Connection::setConnectionTimeout(SQLUINTEGER value) {
     connection_timeout = value;
     if (session)
         session->settings.connection_timeout = value;
+    if (oauth)
+        oauth->setTimeouts(connection_timeout, timeout);
 }
 
 void Connection::setTimeout(SQLUINTEGER value) {
@@ -253,6 +255,8 @@ void Connection::setTimeout(SQLUINTEGER value) {
     timeout = value;
     if (session)
         session->settings.timeout = value;
+    if (oauth)
+        oauth->setTimeouts(connection_timeout, timeout);
 }
 
 void Connection::resetConnectionAttributes() {

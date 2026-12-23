@@ -165,6 +165,18 @@ TEST_F(ConnectionConfigurationTest, ResetConnectionKeepsTimeoutsSetBeforeConnect
 
 #endif
 
+// With OAuth, a request can wait for the token exchange endpoint first: the attributes apply to it too.
+TEST_F(ConnectionConfigurationTest, TimeoutAttributesApplyToTokenExchangeAfterConnect) {
+    TcpServer server(0);
+    const std::string reply = "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"token\":\"jwt\"}";
+    server.setResponse({reply.begin(), reply.end()});
+    server.setResponseDelay(std::chrono::milliseconds(1500));
+    connection.connect("Driver=x;Url=http://localhost:8123;Timeout=1;OAuthAccessToken=access;"
+        "OAuthTokenExchangeUrl=http://127.0.0.1:" + std::to_string(server.port()) + "/x");
+    ASSERT_EQ(impl::SetConnectAttr(connection.getHandle(), SQL_ATTR_CONNECTION_TIMEOUT, nullptr, 0), SQL_SUCCESS);
+    EXPECT_EQ(connection.buildAuthorizationHeader(), "Authorization: Bearer jwt");
+}
+
 TEST(HttpTimeoutTest, DisabledInactivityTimeoutAllowsDelayedResponse) {
     TcpServer server(0);
     const std::string reply = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK";

@@ -656,4 +656,9 @@ void TokenProvider::invalidateJWT() {
     jwt_expires_at.reset();
 }
 
+void TokenProvider::setTimeouts(std::uint32_t connection_timeout, std::uint32_t timeout) {
+    session->settings.connection_timeout = connection_timeout;
+    session->settings.timeout = timeout;
+}
+
 } // namespace OAuth

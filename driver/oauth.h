@@ -100,6 +100,9 @@ public:
     // Forgets the ClickHouse JWT, after the server rejected it.
     void invalidateJWT();
 
+    // Sets the timeouts, in seconds, of the next requests to the token exchange endpoint.
+    void setTimeouts(std::uint32_t connection_timeout, std::uint32_t timeout);
+
 private:
     struct Response {
         long status = 0;
