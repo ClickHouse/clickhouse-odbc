@@ -16,36 +16,98 @@ Description = DSN (localhost) for ClickHouse ODBC Driver (ANSI)
 #
 # Otherwise you can set the Server, Database, UID, PWD, Port and Proto parameters.
 #
-# Possible parameters with default values:
+# Possible parameters with default values. To set one, remove the "# " at the start of its line.
+# UnixODBC reads the rest of the line as the value, so do not put a comment after a value.
 #
-# Url =                         # URL that points to a running ClickHouse instance, may include username, password, port, database, etc.
-# Proto =                       # One of: http, https. When empty it is deduced from Url, or from Port and SSLMode: https if 443 or 8443 or SSLMode is not empty, http otherwise.
-# Server =                      # IP or hostname of a server with a running ClickHouse instance on it. When empty it is deduced from URL.
-# Host =                        # Alias for Server.
-# Port =                        # Port on which the ClickHouse instance is listening. When empty it is deduced from Url, or from Proto: 8443 if https, 8123 otherwise.
-# Path = /query                 # The URL path.
+# URL that points to a running ClickHouse instance, may include username, password, port, database, etc.
+# Url =
+#
+# One of: http, https. When empty it is deduced from Url, or from Port and SSLMode: https if 443 or 8443 or SSLMode is not empty, http otherwise.
+# With OAuthAccessToken and no Port, the default is https for a host of ClickHouse Cloud.
+# Proto =
+#
+# IP or hostname of a server with a running ClickHouse instance on it. When empty it is deduced from Url, or it is localhost when Url has no host.
+# Server =
+#
+# Alias for Server.
+# Host =
+#
+# Port on which the ClickHouse instance is listening. When empty it is deduced from Url, or from Proto: 8443 if https, 8123 otherwise.
+# Port =
+#
+# The URL path.
+# Path = /query
+#
+# User name.
 # Username = default
-# UID =                         # Alias for Username.
+#
+# Alias for Username.
+# UID =
+#
+# Password.
 # Password =
-# PWD =                         # Alias for Password.
-# Database = default            # Database name.
-# Timeout = 30                  # Connection timeout in seconds.
-# VerifyConnectionEarly = off   # Verify the connection and credentials during SQLConnect and similar calls, otherwise it is done when querying the data.
-# SSLMode =                     # Certificate verification method (for TLS/SSL connections, ignored in Windows), use `allow` to ignore self-signed and bad certificates.
-#                               # Other values, including empty, enable strict verification
-# PrivateKeyFile =              # Path to private key file (for TLS/SSL connections, ignored in Windows)
-# CertificateFile =             # Path to certificate file (for TLS/SSL connections, ignored in Windows)
-# CALocation =                  # Path to the file or directory containing the CA/root certificates (used by TLS/SSL connections, ignored in Windows)
-# HugeIntAsString =             # Report integer column types that may underflow or overflow 64-bit signed integer (SQL_BIGINT) as a String/SQL_VARCHAR
-# DriverLog = off               # Enable or disable the extended driver logging (enabled by default for Debug builds)
-# DriverLogFile = \temp\clickhouse-odbc-driver.log # or /tmp/clickhouse-odbc-driver.log on Linux and macOS.
-#                               # Path to the extended driver log file
-# AutoSessionId = off           # Auto generate session_id required to use some features of CH (e.g. TEMPORARY TABLE)
-# ClientName =                  # Sets additional information about the calling application. This string will be used as a prefix for the User-Agent header.
-# Compression = off             # Enables compression for data sent from ClickHouse to the driver
+#
+# Alias for Password.
+# PWD =
+#
+# A JWT that the driver sends as the bearer token (Authorization: Bearer), in place of the user name and password (experimental).
+# Cannot be used together with OAuthAccessToken.
+# AccessToken =
+#
+# An OAuth access token of the identity provider of ClickHouse Cloud. The driver exchanges it for a ClickHouse JWT.
+# OAuthAccessToken =
+#
+# The endpoint that exchanges OAuthAccessToken for a ClickHouse JWT. When empty, the endpoint of the ClickHouse Cloud API is
+# used for a host of ClickHouse Cloud; any other host needs it. Must be an https URL, or an http URL of a loopback address.
+# OAuthTokenExchangeUrl =
+#
+# Database name.
+# Database = default
+#
+# Connection timeout in seconds. It is also the time in seconds with no data sent or received after which a request fails.
+# Timeout = 30
+#
+# Verify the connection and credentials during SQLConnect and similar calls, otherwise it is done when querying the data.
+# VerifyConnectionEarly = off
+#
+# Certificate verification method (for TLS/SSL connections), one of: allow, prefer, require. With allow, the driver checks
+# neither the certificate chain nor the host name. Empty, prefer and require enable strict verification.
+# SSLMode =
+#
+# Path to private key file (for TLS/SSL connections). On Windows: the subject common name of a certificate in the
+# CurrentUser\MY store, or CurrentUser\MY\<SHA-1 thumbprint>.
+# PrivateKeyFile =
+#
+# Path to certificate file (for TLS/SSL connections, ignored in Windows).
+# CertificateFile =
+#
+# Path to the file or directory containing the CA/root certificates (used by TLS/SSL connections, ignored in Windows).
+# CALocation =
+#
+# Report integer column types that may underflow or overflow 64-bit signed integer (SQL_BIGINT) as a String/SQL_VARCHAR.
+# HugeIntAsString = off
+#
+# The maximum length that the driver reports for a String or FixedString column (SQL_DESC_LENGTH).
+# StringMaxLength = 16777215
+#
+# Enable or disable the extended driver logging (enabled by default for Debug builds).
+# DriverLog = off
+#
+# Path to the extended driver log file: /tmp/clickhouse-odbc-driver.log on Linux and macOS, \temp\clickhouse-odbc-driver.log on Windows.
+# DriverLogFile = /tmp/clickhouse-odbc-driver.log
+#
+# Auto generate session_id required to use some features of CH (e.g. TEMPORARY TABLE).
+# AutoSessionId = off
+#
+# Sets additional information about the calling application. This string will be used as a prefix for the User-Agent header.
+# ClientName =
+#
+# Enables compression for data sent from ClickHouse to the driver.
+# Compression = on
+#
+# Enables query settings such as `cast_keep_nullable` and `prefer_column_name_to_alias` that make
+# ClickHouse behave more like a traditional relational database.
 # SqlCompatibilitySettings = off
-                                # Enables query settings such as `cast_keep_nullable` and `prefer_column_name_to_alias` that make
-                                # ClickHouse behave more like a traditional relational database.
 
 [ClickHouse DSN (Unicode)]
 Driver      = ClickHouse ODBC Driver (Unicode)

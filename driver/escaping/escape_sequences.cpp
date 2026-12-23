@@ -17,7 +17,8 @@ namespace {
 
 // forward declarations
 std::optional<std::string> processFunction(const StringView seq, Lexer & lex);
-std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexer & lex);
+/// Translates the escape sequence that starts at the next token. Sets escape_end, if given, to the end of its '}'.
+std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexer & lex, const char ** escape_end = nullptr);
 
 const std::map<const std::string, const std::string> fn_convert_map {
     {"SQL_TINYINT", "UInt8"},
@@ -146,16 +147,34 @@ std::optional<std::string> processIdentifierOrFunction(const StringView seq, Lex
 std::optional<std::string> processFunctionArgument(const StringView seq, Lexer & lex)
 {
     std::string result = "";
+    // A comma in an array literal does not end the argument.
+    size_t square_brackets = 0;
     lex.SetEmitSpaces(true);
     while (true) {
         const Token tok(lex.Peek());
         switch (tok.type) {
-            case (Token::RPARENT):
             case (Token::COMMA):
+                if (square_brackets > 0) {
+                    result += tok.literal.to_string();
+                    lex.Consume();
+                    break;
+                }
+                lex.SetEmitSpaces(false);
+                return result;
+            case (Token::RPARENT):
             case (Token::EOS):
             case (Token::INVALID):
                 lex.SetEmitSpaces(false);
                 return result;
+            case (Token::LSQUARE):
+            case (Token::RSQUARE):
+                if (tok.type == Token::LSQUARE)
+                    ++square_brackets;
+                else if (square_brackets > 0)
+                    --square_brackets;
+                result += tok.literal.to_string();
+                lex.Consume();
+                break;
             case (Token::LPARENT): {
                 auto processed = processParentheses(seq, lex);
                 if (!processed)
@@ -435,28 +454,36 @@ std::optional<std::string> processDateTime(const StringView seq, Lexer & lex) {
     }
 }
 
-std::optional<std::string> processClickHouseQueryParameter(Token name, const StringView seq, Lexer & lex) {
-    bool emit_space = lex.GetEmitSpaces();
-    lex.SetEmitSpaces(true);
-
-    std::string result = "{" + name.literal.to_string();
+/// Returns a `{name:type}` query parameter as it is written, from its '{' (begin) to its '}', which the caller then
+/// reads. The server puts in the value. So text that only looks like a query parameter, for example JSON text in a
+/// string literal, is not changed either.
+std::optional<std::string> processClickHouseQueryParameter(const char * begin, Lexer & lex) {
     while (lex.Peek().type != Token::RCURLY) {
         const Token tok = lex.Consume();
-        if (tok.type == Token::EOS) {
+        if (tok.type == Token::EOS || tok.type == Token::INVALID) {
             return std::nullopt;
         }
-        result += tok.literal.to_string();
     }
-    result += '}';
-    lex.SetEmitSpaces(emit_space);
-    return result;
+    const Token close = lex.Peek();
+    return std::string(begin, close.literal.data() + close.literal.size());
 }
 
-std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexer & lex) {
+std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexer & lex, const char ** escape_end) {
     std::string result;
 
+    const Token open = lex.Peek();
     if (!lex.Match(Token::LCURLY)) {
         return seq.to_string();
+    }
+
+    // `{}` is not an escape sequence and not a query parameter, but JSON text has it. Keep it as it is.
+    while (lex.Match(Token::SPACE)) {
+    }
+    if (lex.Peek().type == Token::RCURLY) {
+        const Token close = lex.Consume();
+        if (escape_end)
+            *escape_end = close.literal.data() + close.literal.size();
+        return std::string(open.literal.data(), close.literal.data() + close.literal.size());
     }
 
     while (true) {
@@ -499,14 +526,17 @@ std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexe
 
             case Token::RCURLY:
                 // End of escape sequence
+                if (escape_end)
+                    *escape_end = tok.literal.data() + tok.literal.size();
                 return result;
 
             default:
                 // Positional query parameters, just like ODBC escape sequences, also wrapped in
                 // curly braces. However they always have a fixed `{name : type}` format, with colon
-                // after the parameter name, which does not happen with ODBC escape sequences.
-                if (lex.Peek().type == Token::COLON) {
-                    auto processed = processClickHouseQueryParameter(tok, seq, lex);
+                // after the parameter name, which does not happen with ODBC escape sequences. A query parameter is
+                // the whole text in its braces, so no translated part can come before it.
+                if (result.empty() && tok.type != Token::INVALID && lex.Peek().type == Token::COLON) {
+                    auto processed = processClickHouseQueryParameter(open.literal.data(), lex);
                     if (!processed)
                         return std::nullopt;
                     result += *processed;
@@ -520,7 +550,26 @@ std::optional<std::string> processEscapeSequencesImpl(const StringView seq, Lexe
 
 std::optional<std::string> processEscapeSequences(const StringView seq) {
     Lexer lex(seq);
-    return processEscapeSequencesImpl(seq, lex);
+    const char * escape_end = seq.data() + seq.size();
+    auto processed = processEscapeSequencesImpl(seq, lex, &escape_end);
+    if (!processed)
+        return std::nullopt;
+
+    // Text after the '}' of the escape sequence means that the '}' that ends the text was not the end of the
+    // escape sequence, for example because a '{' is in a comment. Only spaces and comments can follow, and they
+    // are kept as they are: a line comment can hide text that follows the text of the escape sequence.
+    const StringView rest(escape_end, seq.data() + seq.size());
+    Lexer rest_lex(rest);
+    rest_lex.SetEmitSpaces(true);
+    while (rest_lex.Match(Token::SPACE)) {
+    }
+    if (rest_lex.Peek().type != Token::EOS)
+        return std::nullopt;
+    // The parser copies an escape sequence that it does not know as it is. That copy has the text after the '}'
+    // already, so the escape sequence is kept unchanged.
+    if (!rest.empty() && processed->find(seq.data(), 0, seq.size()) != std::string::npos)
+        return seq.to_string();
+    return *processed + rest.to_string();
 }
 
 } // namespace

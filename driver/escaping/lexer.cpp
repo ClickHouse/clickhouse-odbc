@@ -1,6 +1,9 @@
 #include "driver/escaping/lexer.h"
 
+#include <Parsers/Lexer.h>
+
 #include <algorithm>
+#include <optional>
 #include <unordered_map>
 
 #include <cctype>
@@ -51,9 +54,55 @@ std::string to_upper(const StringView & str) {
     return ret;
 }
 
+bool isWordChar(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
+}
+
+/// Whether a heredoc tag ($$ or $tag$) starts at pos.
+bool isHeredocTag(const char * pos, const char * end) {
+    if (pos == end || *pos != '$')
+        return false;
+    for (++pos; pos < end && isWordChar(*pos); ++pos) {
+    }
+    return pos < end && *pos == '$';
+}
+
+/// Whether the token starts a heredoc ($$ or $tag$) that the text of the escape sequence does not close. The
+/// lexer returns a heredoc only with its closing tag. Else it reads $$ as two dollar signs, and $tag$ as the
+/// start of a bare word. The server reads such a $tag$ as a heredoc when the query has the closing tag. The
+/// closing tag can be after the '}' of the escape sequence, or come from the translation (some functions repeat
+/// an argument). So the escape fails.
+bool isUnclosedHeredoc(const DB::Token & token, const char * end) {
+    return (token.type == DB::TokenType::DollarSign || token.type == DB::TokenType::BareWord) && isHeredocTag(token.begin, end);
+}
+
+bool isNamePart(const DB::Token & token) {
+    return token.type == DB::TokenType::BareWord || token.type == DB::TokenType::QuotedIdentifier;
+}
+
 } // namespace
 
-Lexer::Lexer(const StringView text) : text_(text), cur_(text.data()), end_(text.data() + text.size()), emit_space_(false) {}
+struct Lexer::Source {
+    explicit Source(const StringView text) : end(text.data() + text.size()), lexer(text.data(), end) {}
+
+    DB::Token Next() {
+        if (pending) {
+            const DB::Token token = *pending;
+            pending.reset();
+            return token;
+        }
+        return lexer.nextToken();
+    }
+
+    const char * const end;
+    DB::Lexer lexer;
+    /// A token that was read after a name, and that is not a part of it.
+    std::optional<DB::Token> pending;
+};
+
+Lexer::Lexer(const StringView text) : source_(std::make_unique<Source>(text)), emit_space_(false) {}
+
+Lexer::~Lexer() = default;
 
 Token Lexer::Consume() {
     if (!readed_.empty()) {
@@ -101,16 +150,6 @@ bool Lexer::Match(Token::Type expected) {
 }
 
 
-Token Lexer::MakeToken(const Token::Type type, size_t len) {
-    const Token token {type, StringView(cur_, len)};
-
-    for (; len > 0; --len) {
-        ++cur_;
-    }
-
-    return token;
-}
-
 Token Lexer::Peek() {
     return LookAhead(0);
 }
@@ -120,144 +159,94 @@ void Lexer::SetEmitSpaces(bool value) {
 }
 
 Token Lexer::NextToken() {
-    for (; cur_ < end_; ++cur_) {
-        switch (*cur_) {
-                /** Whitespaces */
+    while (true) {
+        const DB::Token token = source_->Next();
+        const StringView literal(token.begin, token.end);
 
-            case '\0':
-            case ' ':
-            case '\t':
-            case '\f':
-            case '\n':
-            case '\r':
+        switch (token.type) {
+            case DB::TokenType::EndOfStream:
+                return Token {Token::EOS, StringView()};
+
+            case DB::TokenType::Whitespace:
+            case DB::TokenType::Comment:
                 if (emit_space_)
-                    return MakeToken(Token::SPACE, 1);
+                    return Token {Token::SPACE, literal};
                 continue;
 
-                /** Delimiters */
+            case DB::TokenType::OpeningRoundBracket:
+                return Token {Token::LPARENT, literal};
+            case DB::TokenType::ClosingRoundBracket:
+                return Token {Token::RPARENT, literal};
+            case DB::TokenType::OpeningCurlyBrace:
+                return Token {Token::LCURLY, literal};
+            case DB::TokenType::ClosingCurlyBrace:
+                return Token {Token::RCURLY, literal};
+            case DB::TokenType::OpeningSquareBracket:
+                return Token {Token::LSQUARE, literal};
+            case DB::TokenType::ClosingSquareBracket:
+                return Token {Token::RSQUARE, literal};
+            case DB::TokenType::Comma:
+                return Token {Token::COMMA, literal};
+            case DB::TokenType::Colon:
+                return Token {Token::COLON, literal};
+            case DB::TokenType::QuestionMark:
+                return Token {Token::PARAM, literal};
 
-            case '(':
-                return MakeToken(Token::LPARENT, 1);
-            case ')':
-                return MakeToken(Token::RPARENT, 1);
-            case '{':
-                return MakeToken(Token::LCURLY, 1);
-            case '}':
-                return MakeToken(Token::RCURLY, 1);
-            case ',':
-                return MakeToken(Token::COMMA, 1);
-            case ':':
-                return MakeToken(Token::COLON, 1);
-            case '?':
-                return MakeToken(Token::PARAM, 1);
+            case DB::TokenType::Number:
+                return Token {Token::NUMBER, literal};
 
-            case '\'': {
-                const char * st = cur_;
-                bool has_slash = false;
+            case DB::TokenType::StringLiteral:
+            case DB::TokenType::HereDoc:
+                return Token {Token::STRING, literal};
 
-                for (++cur_; cur_ < end_; ++cur_) {
-                    if (*cur_ == '\\' && !has_slash) {
-                        has_slash = true;
-                        continue;
-                    }
-                    if (*cur_ == '\'' && !has_slash) {
-                        return Token {Token::STRING, StringView(st, ++cur_)};
-                    }
+            case DB::TokenType::ErrorSingleQuoteIsNotClosed:
+            case DB::TokenType::ErrorDoubleQuoteIsNotClosed:
+            case DB::TokenType::ErrorBackQuoteIsNotClosed:
+            case DB::TokenType::ErrorMultilineCommentIsNotClosed:
+            case DB::TokenType::ErrorMaxQuerySizeExceeded:
+                return Token {Token::INVALID, literal};
 
-                    has_slash = false;
-                }
+            case DB::TokenType::DollarSign:
+            case DB::TokenType::BareWord:
+            case DB::TokenType::QuotedIdentifier: {
+                if (isUnclosedHeredoc(token, source_->end))
+                    return Token {Token::INVALID, literal};
+                if (token.type == DB::TokenType::DollarSign)
+                    return Token {Token::OTHER, literal};
 
-                return Token {Token::INVALID, StringView(st, cur_)};
-            }
-
-            default: {
-                const char * st = cur_;
-
-                if (isalpha(*cur_) || *cur_ == '_' || *cur_ == '`') {
-                    bool has_dot = false;
-                    bool has_backtick = false;
-
-                    while (cur_ < end_) {
-                        if (*cur_ == '`') {
-                            has_backtick = true;
-                            bool found_closing_backtick = false;
-
-                            for (++cur_; cur_ < end_; ++cur_) {
-                                if (*cur_ == '`') {
-                                    found_closing_backtick = true;
-                                    ++cur_;
-                                    break;
-                                }
-                            }
-
-                            if (!found_closing_backtick) {
-                                return Token {Token::INVALID, StringView(st, cur_)};
-                            }
-                        }
-                        else if (isalpha(*cur_) || *cur_ == '_') {
-                            for (++cur_; cur_ < end_; ++cur_) {
-                                if (!isalpha(*cur_) && !isdigit(*cur_) && *cur_ != '_') {
-                                    break;
-                                }
-                            }
-                        }
-                        else {
-                            return Token {Token::INVALID, StringView(st, cur_)};
-                        }
-
-                        if (cur_ < end_ && *cur_ == '.') {
-                            has_dot = true;
-                            ++cur_;
-                        }
-                        else {
-                            break;
-                        }
-                    }
-
-                    if (has_dot || has_backtick) {
-                        return Token {Token::IDENT, StringView(st, cur_)};
-                    }
-                    else {
-                        return Token {LookupIdent(to_upper(StringView(st, cur_))), StringView(st, cur_)};
-                    }
-                }
-
-                if (isdigit(*cur_) || *cur_ == '.' || *cur_ == '-') {
-                    bool has_dot = *cur_ == '.';
-                    bool has_minus = *cur_ == '-';
-
-                    for (++cur_; cur_ < end_; ++cur_) {
-                        if (*cur_ == '.') {
-                            if (has_dot) {
-                                return Token {Token::INVALID, StringView(st, cur_)};
-                            } else {
-                                has_dot = true;
-                            }
-                            continue;
-                        } else if (*cur_ == '-') {
-                            if (has_minus) {
-                                return Token {Token::INVALID, StringView(st, cur_)};
-                            }
-                        }
-
-                        if (!isdigit(*cur_)) {
-                            break;
-                        }
-                    }
-
-                    return Token {Token::NUMBER, StringView(st, cur_)};
-                }
-
-                for (; cur_ < end_; ++cur_) {
-                    if (isspace(*cur_)) {
+                // A name with dots (a.b, `t`.`c`, t.*) or tuple indexes (t.1) is one identifier. After a dot, and
+                // after any spaces and comments, a name, an index or a '*' must come. A '*' ends the name. Any other
+                // token there, for example the ':' of `j.:Int64`, makes the escape fail.
+                const char * name_end = token.end;
+                while (true) {
+                    const DB::Token dot = source_->Next();
+                    if (dot.type != DB::TokenType::Dot) {
+                        source_->pending = dot;
                         break;
                     }
+                    DB::Token part = source_->Next();
+                    while (part.type == DB::TokenType::Whitespace || part.type == DB::TokenType::Comment)
+                        part = source_->Next();
+                    const bool is_part = isNamePart(part) || part.type == DB::TokenType::Number
+                        || part.type == DB::TokenType::Asterisk;
+                    if (!is_part || isUnclosedHeredoc(part, source_->end)) {
+                        source_->pending = part;
+                        return Token {Token::INVALID, StringView(token.begin, dot.end)};
+                    }
+                    name_end = part.end;
+                    if (part.type == DB::TokenType::Asterisk)
+                        break;
                 }
 
-                return Token {Token::OTHER, StringView(st, cur_)};
+                if (name_end != token.end || token.type == DB::TokenType::QuotedIdentifier)
+                    return Token {Token::IDENT, StringView(token.begin, name_end)};
+                return Token {LookupIdent(to_upper(literal)), literal};
             }
+
+            default:
+                // Operators, and the other tokens that the parser copies as they are. This also includes the
+                // generic error token of the lexer, for example for a single backslash.
+                return Token {Token::OTHER, literal};
         }
     }
-
-    return Token {Token::EOS, StringView()};
 }

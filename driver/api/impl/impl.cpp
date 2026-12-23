@@ -1665,28 +1665,44 @@ SQLRETURN getServerVersion(
         return SQL_SUCCESS;
     });
 
+    std::string server_version;
+
     if (SQL_SUCCEEDED(res))
     {
         res = impl::Fetch(stmt);
 
         if (SQL_SUCCEEDED(res))
         {
+            // GetData gives a value that does not fit the buffer in parts, with SQL_SUCCESS_WITH_INFO
+            // for each part but the last one.
+            char part[256] = {};
             SQLLEN indicator = 0;
 
-            //  Binds `buffer_ptr` and other parameters directly to the result of the query
-            res = impl::GetData(
-                stmt,
-                1,
-                getCTypeFor<SQLTCHAR*>(),
-                buffer_ptr,
-                buffer_len,
-                &indicator
-            );
+            while (true)
+            {
+                res = impl::GetData(
+                    stmt,
+                    1,
+                    SQL_C_CHAR,
+                    part,
+                    sizeof(part),
+                    &indicator
+                );
 
-            if (string_length_ptr)
-                *string_length_ptr = indicator;
+                if (!SQL_SUCCEEDED(res) || indicator < 0)
+                    break;
 
-            if (indicator < 0)
+                server_version += part;
+
+                if (res == SQL_SUCCESS)
+                    break;
+            }
+
+            // After a part with SQL_SUCCESS_WITH_INFO for another reason than truncation, there is no more data.
+            if (res == SQL_NO_DATA && !server_version.empty())
+                res = SQL_SUCCESS;
+
+            if (SQL_SUCCEEDED(res) && indicator < 0)
             {
                 // The server returned NULL or something very unexpected happened
                 stmt->fillDiag(SQL_ERROR, "HY000", "Unexpected server version", 1);
@@ -1701,7 +1717,13 @@ SQLRETURN getServerVersion(
     copyDiagnosticsRecords(*stmt, *dbc);
     dbc->setReturnCode(res);
     impl::freeHandle(stmt);
-    return res;
+
+    if (!SQL_SUCCEEDED(res))
+        return res;
+
+    // SQL_DBMS_VER is the version in the form ##.##.####, then the ClickHouse version.
+    const auto fill_res = fillOutputString<PTChar>(toOdbcDbmsVersion(server_version), buffer_ptr, buffer_len, string_length_ptr, true);
+    return (res == SQL_SUCCESS ? fill_res : res);
 }
 
 } // namespace impl

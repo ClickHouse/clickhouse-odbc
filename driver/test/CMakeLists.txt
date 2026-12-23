@@ -146,6 +146,8 @@ function (declare_odbc_test_targets libname UNICODE)
         connection_string_ut.cpp
         connection_ut.cpp
         http_server/TestHTTPServer.cpp
+        oauth_ut.cpp
+        read_only_query_ut.cpp
         statement_parameter_binding_ut.cpp
         type_info_ut.cpp
         type_mapping_ut.cpp
@@ -311,6 +313,8 @@ function (declare_odbc_test_targets libname UNICODE)
 
     if (OS_LINUX OR OS_DARWIN)
         target_link_libraries (${networking-it-target} PUBLIC ch_contrib::unixodbc ch_contrib::nanodbc)
+        # The https token exchange endpoint of TokenExchangeEndpointIsVerifiedWithCALocation.
+        target_link_libraries (${networking-it-target} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
     else()
         target_link_libraries (${networking-it-target} PUBLIC ODBC::App)
     endif()

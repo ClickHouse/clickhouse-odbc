@@ -116,6 +116,12 @@ public:
     /// Reads the rest of the body (at most `limit` bytes). Never throws because of a failed transfer.
     std::string readAll(std::size_t limit);
 
+    /// Replaces each credential of the Authorization headers of the request (the text after the
+    /// scheme, e.g. the token of "Bearer <token>") in `text` with "******". A server or a proxy can
+    /// copy the request headers into its response: text of the response goes through this before
+    /// it goes into the log or an error message.
+    std::string maskCredentials(std::string text) const;
+
 private:
     /// Makes the next part of the body available in [pos, end). Returns false at the end of the
     /// body, throws if the body cannot be read. Must only be called when [pos, end) is empty: it
