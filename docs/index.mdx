@@ -433,4 +433,43 @@ to the ODBC SQL type comes first. Some applications, such as Power BI, use only 
 | `SQL_TYPE_DATE` | `Date32`, `Date` |
 | `SQL_TYPE_TIMESTAMP` | `DateTime64`, `DateTime` |
 
-For each other ODBC SQL type, `SQLGetTypeInfo` returns one ClickHouse type.
+For each other ODBC SQL type, `SQLGetTypeInfo` returns one ClickHouse type. For `SQL_WVARCHAR`, it returns `String`, but
+the driver reports a `String` column as `SQL_VARCHAR`.
+
+The driver reports these ODBC SQL types for the columns of each ClickHouse type. `SQLDescribeCol`, `SQLColAttribute`
+(`SQL_DESC_CONCISE_TYPE`) and `SQLColumns` (`DATA_TYPE`) report the same type, except for `LowCardinality`. The ANSI
+and the Unicode driver report the same types. The table is for the default result format, `ODBCDriver2`.
+
+| ClickHouse type | ODBC SQL type |
+|---|---|
+| `Bool` | `SQL_BIT` |
+| `Int8`, `UInt8` | `SQL_TINYINT` |
+| `Int16`, `UInt16` | `SQL_SMALLINT` |
+| `Int32` | `SQL_INTEGER` |
+| `UInt32`, `Int64`, `UInt64` | `SQL_BIGINT` |
+| `Float32` | `SQL_REAL` |
+| `Float64` | `SQL_DOUBLE` |
+| `Decimal`, `Decimal32`, `Decimal64`, `Decimal128`, `Decimal256` | `SQL_DECIMAL` |
+| `String`, `FixedString` | `SQL_VARCHAR` |
+| `UUID` | `SQL_GUID` |
+| `Date`, `Date32` | `SQL_TYPE_DATE` |
+| `Time` | `SQL_TYPE_TIME` |
+| `DateTime`, `DateTime64` | `SQL_TYPE_TIMESTAMP` |
+| `Nothing`, for example in the `Nullable(Nothing)` column of `SELECT NULL` | `SQL_UNKNOWN_TYPE` (0) |
+| Each other type, for example `Int128`, `UInt256`, `BFloat16`, `Time64`, `Enum8`, `IPv4`, `Array`, `Tuple`, `Map` and `JSON` | `SQL_VARCHAR` |
+
+- For the types of the last table row, the driver reports the type name `String`. The values are text, for example
+  `1.2.3.4` for an `IPv4` value and `[1,2]` for an `Array(Int32)` value.
+- A `Nullable(T)` column has the ODBC SQL type of `T`.
+- A `LowCardinality(T)` column has the ODBC SQL type of `T` in a result set. `SQLColumns` reports each
+  `LowCardinality(T)` column as `SQL_VARCHAR`, with the type name `String`. So when `T` is not a string type, for example
+  in `LowCardinality(UInt32)`, `SQLColumns` and the result set report different types.
+- The experimental result format `RowBinaryWithNamesAndTypes` does not support all these types. With it, a query fails
+  for an `Int128`, `Bool` or `Date32` column, and an `Array(Int32)` column returns wrong values with no error.
+
+With the connection parameter `HugeIntAsString=on`, the driver reports a `UInt64` column as `SQL_VARCHAR`, with the type
+name `String`. This also applies to `Nullable(UInt64)` and `LowCardinality(UInt64)` columns. `SQLGetData` with
+`SQL_C_DEFAULT` then returns the value as text. An application that reads `SQL_BIGINT` columns as signed 64-bit integers
+cannot read a `UInt64` value above 9223372036854775807. Turn the parameter on for such an application, or read the
+column as `SQL_C_UBIGINT`. `HugeIntAsString` changes no other type, and it does not change the result of
+`SQLGetTypeInfo`. The default is `off`.
