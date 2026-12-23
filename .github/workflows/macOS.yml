@@ -1,5 +1,9 @@
 name: Build and Test - macOS
 
+# The Cloud tests (the steps that check CLOUD_TESTS_ENABLED) run after a merge to master, in the
+# nightly run, in a manual run and for a release. On a pull request they run only when a maintainer
+# adds the tests:run-cloud label: then tests-cloud-label.yml calls this workflow with `cloud: true`.
+# A pull request from a fork has no secrets, so it never runs them.
 on:
   workflow_dispatch:
     inputs:
@@ -13,17 +17,40 @@ on:
     branches: [ master ]
   pull_request:
     branches: [ '**' ]
+    # No build or test job reads these files, so a pull request that changes only them skips this
+    # workflow. When a job starts to read one of them, remove its pattern here. GitHub leaves the
+    # required checks of a skipped workflow pending: before a check of this workflow becomes
+    # required, move this filter into the jobs.
+    paths-ignore:
+      - '**.md'
+      - '.claude/**'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/CODEOWNERS'
+      - 'LICENSE'
   release:
     types:
       - published
       - prereleased
+  workflow_call:
+    inputs:
+      cloud:
+        description: "Run the Cloud tests on a pull request, with only the build configurations that run them"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   # Publishing a pre-release triggers both `published` and `prereleased`, only one run is needed.
-  group: macos-${{ github.head_ref || (github.event_name == 'release' && github.ref) || github.run_id }}
+  # A pull request gets the group of its number, not of its branch name: two forks, or a fork and
+  # this repository, can have branches with the same name. So a new push cancels only the older run
+  # of the same pull request.
+  # A call for the tests:run-cloud label has the same number as the run of the pull request, so it
+  # gets a group of its own: else one run would cancel the other.
+  # Other groups end in a number or in `refs/tags/...`, so no other run has a `macos-cloud:` group.
+  group: macos-${{ inputs.cloud && 'cloud:' || '' }}${{ github.event.pull_request.number || (github.event_name == 'release' && github.ref) || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -38,7 +65,9 @@ jobs:
   build_and_test:
 
     env:
-      CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' }}
+      # On a pull request, only a call for the tests:run-cloud label runs the Cloud tests.
+      CLOUD_TESTS_ENABLED: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT != '' && (github.event_name != 'pull_request' || inputs.cloud == true) }}
+      JWT_TESTS_ENABLED: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY != '' }}
       # The Cloud tests run as this many parallel gtest shards, each with its own database and DSN
       # (test/run_cloud_tests.*).
       CLOUD_TEST_SHARDS: 8
@@ -49,7 +78,8 @@ jobs:
         os: [macos-latest]
         odbc_provider: [UnixODBC]
         compiler: [AppleClang]
-        build_type: [Debug, Release]
+        # A call for the tests:run-cloud label builds only Release, the build type of the Cloud tests.
+        build_type: ${{ fromJSON(inputs.cloud && '["Release"]' || '["Debug", "Release"]') }}
 
     runs-on: ${{ matrix.os }}
 
@@ -65,7 +95,7 @@ jobs:
         mkdir -p ${{ github.workspace }}/package
 
     - name: Clone the repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         path: source
         submodules: true
@@ -147,7 +177,7 @@ jobs:
 
     - name: Upload the artifacts
       # if:  ${{ matrix.compiler == 'AppleClang' && matrix.odbc_provider == 'iODBC' && matrix.build_type == 'Release' }}
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
           name: clickhouse-odbc-macos-${{ matrix.compiler }}-${{ matrix.odbc_provider }}-${{ matrix.build_type }}
           path: ${{ github.workspace }}/build/clickhouse-odbc-*
@@ -297,6 +327,13 @@ jobs:
       run: |
         ctest --output-on-failure --build-config ${{ matrix.build_type }} -E '(.*-ut.*|-dsn-[45]$)' -LE tls
 
+    - name: Sign the JWTs for the Cloud tests
+      id: jwt
+      if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' && env.JWT_TESTS_ENABLED == 'true' }}
+      env:
+        CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY: ${{ secrets.CLICKHOUSE_ODBC_TEST_JWT_PRIVATE_KEY }}
+      run: bash ../source/test/cloud-jwt/ci-sign.sh
+
     - name: Test - Run C++ integration tests in the Cloud
       timeout-minutes: 30
       working-directory: ${{ github.workspace }}/build
@@ -307,6 +344,8 @@ jobs:
         ODBCINSTINI: ${{ github.workspace }}/run/.odbcinst.ini
         ODBCINI: ${{ github.workspace }}/run/.odbc.ini
         GTEST_FILTER: -AuthenticationTest.PasswordEncoding:DateTime*:ScalarFunctionsTest.CONVERT
+        CLICKHOUSE_ODBC_TEST_JWT: ${{ steps.jwt.outputs.token }}
+        CLICKHOUSE_ODBC_TEST_JWT_EXPIRED: ${{ steps.jwt.outputs.expired_token }}
       run: |
         bash "${{ github.workspace }}/source/test/run_cloud_tests.sh" "$CLOUD_TEST_SHARDS" driver/test \
           "ClickHouse AWS ANSI ZSTD" "ClickHouse AWS Unicode ZSTD"
@@ -369,7 +408,7 @@ jobs:
 
     steps:
     - name: Download the release build artifact
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         name: ${{ env.PACKAGE_NAME }}
         path: ${{ github.workspace }}/artifact

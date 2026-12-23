@@ -8,12 +8,23 @@ on:
     branches: [ master ]
   pull_request:
     branches: [ '**' ]
+    # No build or test job reads these files, so a pull request that changes only them skips this
+    # workflow. When a job starts to read one of them, remove its pattern here. GitHub leaves the
+    # required checks of a skipped workflow pending: before a check of this workflow becomes
+    # required, move this filter into the jobs.
+    paths-ignore:
+      - '**.md'
+      - '.claude/**'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/CODEOWNERS'
+      - 'LICENSE'
   release:
     types:
       - created
 
 concurrency:
-  group: sanitize-linux-${{ github.head_ref }}
+  group: sanitize-linux-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 defaults:
@@ -87,7 +98,7 @@ jobs:
       run: sudo apt install -y valgrind
 
     - name: Clone the repo
-      uses: actions/checkout@v4
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         path: source
         submodules: true
@@ -114,7 +125,7 @@ jobs:
       run: ${{ github.workspace }}/source/test/tls/gen-certs.sh
 
     - name: Start ClickHouse in Docker
-      uses: hoverkraft-tech/compose-action@v2.0.1
+      uses: hoverkraft-tech/compose-action@a4b672ca720989a20a43ebbca654fda8a6aed0c7 # v3.2.4
       with:
         # docker-compose.tls.yml adds the TLS endpoints of the TLS integration tests.
         compose-file: |

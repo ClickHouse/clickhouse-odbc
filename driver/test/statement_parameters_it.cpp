@@ -363,8 +363,8 @@ TEST_P(ParameterColumnRoundTripFloat64Symmetric, Execute) {
     execute<DataType>(GetParam(), GetParam(), typeInfoFor("Float64"));
 }
 
-// The server parses the parameter text. Server 25.6 (test/docker-compose.yml) parses some texts with
-// an error of 1 ULP, for example "9.99e-07", and "3.4028235e+38" as Float32. Server 26.10 parses them
+// The server parses the parameter text. Server 26.3 (test/docker-compose.yml) parses some texts with
+// an error of 1 ULP, for example "9.99e-07", and "3.4028235e+38" as Float32. Server 26.8 parses them
 // exactly. Use only values that the CI server parses exactly, in this list and in the Float32 list.
 // type_conversion_ut checks the driver text of "9.99e-07" and "3.4028235e+38" without a server.
 INSTANTIATE_TEST_SUITE_P(TypeConversion, ParameterColumnRoundTripFloat64Symmetric,

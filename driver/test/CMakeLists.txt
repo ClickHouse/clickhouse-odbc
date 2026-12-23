@@ -145,6 +145,8 @@ function (declare_odbc_test_targets libname UNICODE)
         buffer_filling_ut.cpp
         connection_string_ut.cpp
         connection_ut.cpp
+        oauth_ut.cpp
+        read_only_query_ut.cpp
         statement_parameter_binding_ut.cpp
         type_info_ut.cpp
         type_mapping_ut.cpp
@@ -232,6 +234,7 @@ function (declare_odbc_test_targets libname UNICODE)
         descriptors_it.cpp
         api_errors_it.cpp
         utf_conversion_it.cpp
+        cloud_jwt_it.cpp
     )
 
     if (CH_ODBC_ENABLE_CODE_COVERAGE)
@@ -251,6 +254,10 @@ function (declare_odbc_test_targets libname UNICODE)
     # never into ${libname}-impl, which is also what the driver library is built from.
     if (OS_LINUX OR OS_DARWIN)
         target_link_libraries (${libname}-client-it PRIVATE ch_contrib::unixodbc ch_contrib::nanodbc)
+        # tls_handshake_it.cpp reads the TLS handshake of the driver code in this program from the bundled OpenSSL
+        # (on Windows, curl uses Schannel).
+        target_sources (${libname}-client-it PRIVATE tls_handshake_it.cpp)
+        target_link_libraries (${libname}-client-it PRIVATE OpenSSL::SSL OpenSSL::Crypto)
     else()
         target_link_libraries (${libname}-client-it PRIVATE ODBC::App)
     endif()
@@ -303,6 +310,8 @@ function (declare_odbc_test_targets libname UNICODE)
 
     if (OS_LINUX OR OS_DARWIN)
         target_link_libraries (${networking-it-target} PUBLIC ch_contrib::unixodbc ch_contrib::nanodbc)
+        # The https token exchange endpoint of TokenExchangeEndpointIsVerifiedWithCALocation.
+        target_link_libraries (${networking-it-target} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
     else()
         target_link_libraries (${networking-it-target} PUBLIC ODBC::App)
     endif()
@@ -346,8 +355,7 @@ function (declare_odbc_test_targets libname UNICODE)
         )
 
         if (OS_LINUX OR OS_DARWIN)
-            # HybridOnlyServer of tls_it.cpp uses the bundled OpenSSL.
-            target_link_libraries (${tls-it-target} PRIVATE ch_contrib::unixodbc OpenSSL::SSL OpenSSL::Crypto)
+            target_link_libraries (${tls-it-target} PRIVATE ch_contrib::unixodbc)
         else()
             target_link_libraries (${tls-it-target} PRIVATE ODBC::App)
         endif()
