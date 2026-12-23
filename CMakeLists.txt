@@ -29,7 +29,7 @@ endif ()
 
 project (
     clickhouse-odbc
-    VERSION 1.7.0
+    VERSION 1.8.0
     DESCRIPTION "The official ODBC driver implementation for accessing ClickHouse as a data source."
     HOMEPAGE_URL "https://github.com/ClickHouse/clickhouse-odbc"
     LANGUAGES C CXX
