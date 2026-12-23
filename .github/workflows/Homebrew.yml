@@ -1,0 +1,106 @@
+name: Homebrew formula
+
+# Builds the driver with the Homebrew formula (Formula/c/clickhouse-odbc.rb of Homebrew/homebrew-core) from the
+# source of this commit, as the Homebrew bump of a release does. The formula removes contrib/ from the build and
+# uses the system Poco, unixODBC, curl and zstd, which the other workflows never do: a new add_contrib, a removed
+# dependency, or a moved file that the formula patches breaks only this build. The 1.7.0 bump failed so: the
+# clickhouse-lexer contrib was missing (Homebrew/homebrew-core#332447).
+#
+# The Homebrew runners can have other SDKs than the GitHub runners. The 1.7.0 bump also failed on the
+# MacOSX15.sdk of the Homebrew macOS 15 runner, which has the float std::to_chars only from macOS 13.4. No SDK of
+# GitHub's macos-15 image shows that error, so this workflow cannot catch that kind of failure.
+#
+# This check is not required: a deliberate change of the build fails it until the formula changes upstream.
+# Then the log shows what the formula needs.
+
+on:
+  workflow_dispatch:
+    inputs:
+      formula_url:
+        description: "The formula to use (a raw URL), for example a changed formula on a branch of a fork"
+        required: false
+        default: ""
+  schedule:
+    - cron: '41 2 * * *'
+  pull_request:
+    branches: [ '**' ]
+    paths:
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'contrib/**'
+      - '**/CMakeLists.txt'
+      - '.github/workflows/Homebrew.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALL_CLEANUP: 1
+  HOMEBREW_NO_ENV_HINTS: 1
+  DEFAULT_FORMULA_URL: https://raw.githubusercontent.com/Homebrew/homebrew-core/HEAD/Formula/c/clickhouse-odbc.rb
+
+jobs:
+  formula:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-15 is the oldest macOS that Homebrew supports.
+        os: [macos-15, macos-latest]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+
+    - name: Clone the repo
+      uses: actions/checkout@v4
+      with:
+        path: source
+        persist-credentials: false
+
+    - name: Make the source tarball
+      # As the GitHub tarball of a tag: no submodules, one top directory.
+      run: |
+        ver=$(grep -E '^    VERSION [0-9.]+$' source/CMakeLists.txt | awk '{print $2}')
+        tarball="$RUNNER_TEMP/clickhouse-odbc-$ver.tar.gz"
+        git -C source archive --format=tar.gz --prefix="clickhouse-odbc-$ver/" -o "$tarball" HEAD
+        echo "TARBALL=$tarball" >> "$GITHUB_ENV"
+        echo "version $ver, $(shasum -a 256 "$tarball")"
+
+    - name: Get the formula and point it to the tarball
+      env:
+        FORMULA_URL: ${{ inputs.formula_url || env.DEFAULT_FORMULA_URL }}
+      run: |
+        curl -fsSL "$FORMULA_URL" -o "$RUNNER_TEMP/upstream.rb"
+        sha=$(shasum -a 256 "$TARBALL" | awk '{print $1}')
+        ruby - "$RUNNER_TEMP/upstream.rb" "$RUNNER_TEMP/clickhouse-odbc.rb" "$TARBALL" "$sha" <<'RUBY'
+        src, dst, tarball, sha = ARGV
+        f = File.read(src)
+        f.sub!(/^  url ".*"$/, %(  url "file://#{tarball}")) or abort "no url line"
+        f.sub!(/^  sha256 ".*"$/, %(  sha256 "#{sha}")) or abort "no sha256 line"
+        f.sub!(/^  bottle do\n.*?^  end\n/m, "")
+        File.write(dst, f)
+        RUBY
+        diff -u "$RUNNER_TEMP/upstream.rb" "$RUNNER_TEMP/clickhouse-odbc.rb" || true
+
+    - name: Show the SDK
+      run: |
+        sw_vers -productVersion
+        xcrun --show-sdk-version
+        brew --version
+
+    - name: Install the formula from source
+      run: |
+        brew tap-new --no-git local/ci
+        cp "$RUNNER_TEMP/clickhouse-odbc.rb" "$(brew --repository local/ci)/Formula/clickhouse-odbc.rb"
+        brew install --build-from-source --verbose local/ci/clickhouse-odbc
+
+    - name: Test the formula
+      run: brew test --verbose local/ci/clickhouse-odbc
+
+    - name: Show the linked libraries
+      run: otool -L "$(brew --prefix local/ci/clickhouse-odbc)"/lib/libclickhouseodbc*.dylib
