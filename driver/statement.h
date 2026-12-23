@@ -27,6 +27,8 @@ public:
 
     bool isPrepared() const;
 
+    std::size_t getParameterCount() const { return parameters.size(); }
+
     bool isExecuted() const;
 
     /// Prepare query for execution.
