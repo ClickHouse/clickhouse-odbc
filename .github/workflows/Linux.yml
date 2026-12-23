@@ -281,10 +281,27 @@ jobs:
       working-directory: ${{ github.workspace }}/build
       run: ctest --output-on-failure --build-config ${{ matrix.build_type }} -R '.*-ut.*'
 
+    - name: Wait for the ClickHouse Cloud service
+      if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
+      run: |
+        # An idle Cloud service can refuse or close connections while it wakes up. Each attempt has a
+        # time limit, so that an attempt with no reply ends and the next one starts.
+        deadline=$((SECONDS + 300))
+        until curl -sS --fail --max-time 10 -o /dev/null \
+            "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/ping"; do
+          if (( SECONDS >= deadline )); then
+            echo "::error::The ClickHouse Cloud service did not answer in 300 seconds"
+            exit 1
+          fi
+          sleep 5
+        done
+
     - name: Get ClickHouse Cloud version
       if: ${{ env.CLOUD_TESTS_ENABLED == 'true' && matrix.build_type == 'Release' }}
       run: |
-        curl --fail-with-body -X POST \
+        # Without --retry-all-errors, curl does not send a request again after a failed TLS handshake
+        # (error 35).
+        curl --fail-with-body --retry 5 --retry-delay 5 --retry-all-errors --max-time 60 -X POST \
           "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
           -d "select version()"
@@ -297,16 +314,18 @@ jobs:
         database="test${timestamp}_odbc_linux_${{ matrix.architecture }}_${{ matrix.build_type }}"
         echo "TEST_DATABASE=$database" >> $GITHUB_ENV
 
-        curl --fail-with-body -X POST \
+        # A failed request is sent again. With `if not exists`, the second request does not fail when the
+        # server ran the first one and only its reply was lost.
+        curl --fail-with-body --retry 5 --retry-delay 5 --retry-all-errors --max-time 60 -X POST \
           "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
-          -d "create database $database"
+          -d "create database if not exists $database"
 
         for ((i = 0; i < CLOUD_TEST_SHARDS; i++)); do
-          curl --fail-with-body -X POST \
+          curl --fail-with-body --retry 5 --retry-delay 5 --retry-all-errors --max-time 60 -X POST \
             "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
             -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
-            -d "create database ${database}_$i"
+            -d "create database if not exists ${database}_$i"
         done
 
     - name: Prepare ODBC ini configs
@@ -503,16 +522,16 @@ jobs:
     - name: Drop Test Database
       if: always() && env.CLOUD_TESTS_ENABLED == 'true' && env.TEST_DATABASE != ''
       run: |
-        curl -X POST \
+        curl --retry 5 --retry-delay 5 --retry-all-errors --max-time 60 -X POST \
           "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
           -d "select name from system.tables where database = '$TEST_DATABASE'"
-        curl -X POST \
+        curl --retry 5 --retry-delay 5 --retry-all-errors --max-time 60 -X POST \
           "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
           -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
           -d "drop database if exists $TEST_DATABASE"
         for ((i = 0; i < CLOUD_TEST_SHARDS; i++)); do
-          curl -X POST \
+          curl --retry 5 --retry-delay 5 --retry-all-errors --max-time 60 -X POST \
             "https://${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT }}:8443/?query=" \
             -u "default:${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT }}" \
             -d "drop database if exists ${TEST_DATABASE}_$i"
