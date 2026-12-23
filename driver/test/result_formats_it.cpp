@@ -694,3 +694,31 @@ INSTANTIATE_TEST_SUITE_P(
         return param_info.param.type_case.name + "_over_" + param_info.param.format;
     }
 );
+
+// The server takes a format name in any case and gives it back as the query wrote it, so the driver has to
+// recognize its result formats in any case too (#769).
+class ResultFormatNameCase
+    : public ClientTestWithParamBase<std::string>
+{
+};
+
+TEST_P(ResultFormatNameCase, ReadsResult) {
+    auto query = fromUTF8<PTChar>("SELECT 42 AS n FORMAT " + GetParam());
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLExecDirect(hstmt, ptcharCast(query.data()), SQL_NTS));
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLFetch(hstmt));
+
+    SQLINTEGER n = 0;
+    SQLLEN indicator = 0;
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetData(hstmt, 1, SQL_C_SLONG, &n, sizeof(n), &indicator));
+    EXPECT_EQ(n, 42);
+    EXPECT_EQ(SQLFetch(hstmt), SQL_NO_DATA);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    TypeMapping,
+    ResultFormatNameCase,
+    ::testing::Values("ODBCDriver2", "odbcdriver2", "ODBCDRIVER2", "RowBinaryWithNamesAndTypes", "rowbinarywithnamesandtypes"),
+    [] (const auto & param_info) {
+        return param_info.param;
+    }
+);

@@ -2,6 +2,8 @@
 #include "driver/format/ODBCDriver2.h"
 #include "driver/format/RowBinaryWithNamesAndTypes.h"
 
+#include <Poco/String.h>
+
 const std::string::size_type initial_string_capacity_g = std::string{}.capacity();
 
 void ColumnInfo::assignTypeInfo(const TypeAst & ast, const std::string & default_timezone) {
@@ -333,10 +335,11 @@ std::unique_ptr<ResultReader> make_result_reader(
     HttpResponse & stream,
     std::unique_ptr<ResultMutator> && mutator
 ) {
-    if (format == "ODBCDriver2") {
+    // The server takes format names in any case and gives back the name as the query wrote it.
+    if (Poco::icompare(format, "ODBCDriver2") == 0) {
         return std::make_unique<ODBCDriver2ResultReader>(timezone, stream, std::move(mutator));
     }
-    else if (format == "RowBinaryWithNamesAndTypes") {
+    else if (Poco::icompare(format, "RowBinaryWithNamesAndTypes") == 0) {
         if (!isLittleEndian())
             throw std::runtime_error("'" + format + "' format is supported only on little-endian platforms");
 
