@@ -1067,7 +1067,7 @@ SQLRETURN SQL_API EXPORTED_FUNCTION_MAYBE_W(SQLGetTypeInfo)(
 
     return CALL_WITH_TYPED_HANDLE(SQL_HANDLE_STMT, statement_handle, [&](Statement & statement) {
         std::stringstream query;
-        query << "SELECT * FROM (";
+        query << "SELECT * EXCEPT (TYPE_ORDER) FROM (";
 
         // Power BI requires a UTF-16 compatible type to pass string-based parameters.
         // However, we do not use UTF-16 internally, and therefore do not declare such a type
@@ -1113,17 +1113,14 @@ SQLRETURN SQL_API EXPORTED_FUNCTION_MAYBE_W(SQLGetTypeInfo)(
                 "cast(" << toSqlQueryValue(info.sql_data_type) << ", 'Int16') AS SQL_DATA_TYPE, "
                 "cast(" << toSqlQueryValue(info.sql_datetime_sub) << ", 'Nullable(Int16)') AS SQL_DATETIME_SUB, "
                 "cast(" << toSqlQueryValue(info.num_prec_radix) << ", 'Nullable(Int32)') AS NUM_PREC_RADIX, "
-                "cast(NULL, 'Nullable(Int16)') AS INTERVAL_PRECISION";
+                "cast(NULL, 'Nullable(Int16)') AS INTERVAL_PRECISION, "
+                "cast(" << toSqlQueryValue(info.type_order) << ", 'Int16') AS TYPE_ORDER";
         }
 
-        // TODO (slabko): From ODBC documentation for SQLGetTypeInfo:
-        // "SQLGetTypeInfo returns the results as a standard result set,
-        // ordered by DATA_TYPE **and then by how closely the data type maps
-        // to the corresponding ODBC SQL data type**. Data types defined
-        // by the data source take precedence over user-defined data types."
-        // This, however, does not order by how closely the data type maps
-        // to the data type passed as parameter to SQLGetTypeInfo.
-        query << ") ORDER BY DATA_TYPE";
+        // ODBC orders SQLGetTypeInfo by DATA_TYPE and then by how closely the type maps to it.
+        // The server runs the UNION ALL branches in parallel and does not keep their order,
+        // so TYPE_ORDER is needed to put the types of the same DATA_TYPE in a fixed order.
+        query << ") ORDER BY DATA_TYPE, TYPE_ORDER";
 
         if (first)
             query.str("SELECT 1 WHERE 0");

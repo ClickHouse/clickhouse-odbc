@@ -416,3 +416,21 @@ effective change is made and the error is avoided.
 This option is also simple, but it requires maintenance: newer driver versions may change the list of settings or add
 new ones for compatibility. If you hard-code these settings on your ODBC user, you may need to update them whenever the
 ODBC driver starts applying additional settings.
+
+## ODBC conformance {#odbc-conformance}
+
+### Type mapping {#type-mapping}
+
+For each ODBC SQL type, `SQLGetTypeInfo` returns the ClickHouse types in a fixed order. The type that maps most closely
+to the ODBC SQL type comes first. Some applications, such as Power BI, use only the first type of each SQL type.
+
+| ODBC SQL type | ClickHouse types, in order |
+|---|---|
+| `SQL_TINYINT` | `Int8`, `UInt8` |
+| `SQL_SMALLINT` | `Int16`, `UInt16` |
+| `SQL_BIGINT` | `Int64`, `UInt32`, `UInt64` |
+| `SQL_VARCHAR` | `String`, `FixedString`, `Array` |
+| `SQL_TYPE_DATE` | `Date32`, `Date` |
+| `SQL_TYPE_TIMESTAMP` | `DateTime64`, `DateTime` |
+
+For each other ODBC SQL type, `SQLGetTypeInfo` returns one ClickHouse type.
