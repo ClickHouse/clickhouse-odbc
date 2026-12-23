@@ -4,7 +4,7 @@
     branch = master
 [submodule "contrib/UnixODBC"]
 	path = contrib/unixodbc
-	url = https://github.com/ClickHouse/UnixODBC.git
+	url = https://github.com/lurcher/unixODBC.git
 [submodule "contrib/nanodbc"]
 	path = contrib/nanodbc
 	url = https://github.com/nanodbc/nanodbc.git
