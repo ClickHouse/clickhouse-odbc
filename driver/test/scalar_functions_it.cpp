@@ -1147,6 +1147,43 @@ TEST_F(ScalarFunctionsTest, ArithmeticInsideFunctionParameters) {
     ASSERT_EQ(query<SQLINTEGER>("SELECT {fn LOCATE('o', 'Hello World', 4 + 2)}"), 8);  // start at 6, find 'o' at 8
 }
 
+TEST_F(ScalarFunctionsTest, OperatorsAndQuotedTextInsideFunctionParameters) {
+    // Operators with no spaces around them
+    ASSERT_EQ(query<SQLDOUBLE>("SELECT {fn ABS(3-10)}"), 7.0);
+    ASSERT_EQ(query<SQLDOUBLE>("SELECT {fn ROUND(22.0/7, 2*2)}"), 3.1429);
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn LENGTH('ab'||'c')}"), 3);
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn CONVERT(1+2, SQL_INTEGER)}"), 3);
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn DAYOFMONTH({d '2024-01-15'})} + {fn ABS(1-2)}"), 16);
+
+    // A ')' or a ',' in a heredoc, a quoted name or a comment does not end the argument
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn LENGTH($$a)b$$)}"), 3);
+    ASSERT_EQ(query<std::string>("SELECT {fn CONVERT($tag$a,b$tag$, SQL_VARCHAR)}"), "a,b");
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(\"a,b\")} FROM (SELECT -2 AS \"a,b\")"), 2);
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(-2 /* ) */)}"), 2);
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn CONVERT(2 /* , */, SQL_INTEGER)}"), 2);
+
+    // A ',' in an array literal does not end the argument
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn CONVERT([1, 2][2], SQL_INTEGER)}"), 2);
+
+    // A tuple index after a name
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(\"t\".1 )} FROM (SELECT tuple(-2) AS t)"), 2);
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(t.1)} FROM (SELECT tuple(-2) AS t)"), 2);
+
+    // Spaces or a comment after the dot of a name, and a '*' after it
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(\"t\". x )} FROM (SELECT -2 AS x) AS t"), 2);
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(t./* , */x)} FROM (SELECT -2 AS x) AS t"), 2);
+    ASSERT_EQ(query<std::string>("SELECT {fn CONCAT(t.* )} FROM (SELECT 'a' AS x, 'b' AS y) AS t"), "ab");
+
+    // A line comment that starts in the text of the escape sequence hides the rest of its line
+    ASSERT_EQ(query<SQLINTEGER>("SELECT {fn ABS(-2 /* { */)} -- } + 3"), 2);
+}
+
+TEST_F(ScalarFunctionsTest, JsonTextNextToEscapeSequences) {
+    // JSON text in a string literal, and `{}`, reach the server as they are written
+    ASSERT_EQ(query<std::string>("SELECT concat('{\"e\" : \"a\"}', '{}', toString({fn ABS(-1)}))"), "{\"e\" : \"a\"}{}1");
+    ASSERT_EQ(query<std::string>("SELECT concat('{\"e\" : \"a\"}', '{}')"), "{\"e\" : \"a\"}{}");
+}
+
 TEST_F(ScalarFunctionsTest, ComplexFunctionsWithPositionalParameters) {
     // Nested functions with parameter
     ASSERT_EQ(query<std::string>("SELECT {fn UCASE({fn CONCAT(?, ?)})}", "hello", " world"), "HELLO WORLD");
