@@ -716,9 +716,11 @@ TEST_F(TypeInfoTest, TimestampTypes)
 
 // Checks the order of the rows of SQLGetTypeInfo. ODBC orders them "by DATA_TYPE and then by how closely the data type
 // maps to the corresponding ODBC SQL data type", and applications such as Power BI use the first type of a DATA_TYPE,
-// for example in CAST. The type info query is a UNION ALL with one branch for each type. From 26.5, when a UNION has more
-// branches than max_threads * max_streams_for_union_step_to_max_threads_ratio (8 by default), the server merges them in a
-// random order. So the connection of these tests runs its queries with max_threads = 1 and the ratio 8.
+// for example in CAST. The type info query is a UNION ALL with one branch for each type. From 26.5, the server merges the
+// branches in a random order when they are more than the stream limit of the UNION. The limit is the smaller of
+// max_streams_for_union_step (0 by default) and max_threads * max_streams_for_union_step_to_max_threads_ratio (the ratio
+// is 8 by default), and 0 is no limit. So on a single server, these tests run their queries with max_threads = 1 and the
+// ratio 8. On a cluster, they run with the settings of the server.
 class TypeInfoOrderTest
     : public ClientTestBase
 {
