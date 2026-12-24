@@ -130,7 +130,9 @@ parameters is available in the project's GitHub page
   authentication.
 - `Database`: The default database to use for the connection.
 - `Timeout`: The time in seconds that the driver waits to connect to the server. It is also the time in seconds with no
-  data sent or received after which a request fails. The default is 30.
+  data sent or received after which a request fails. The default is 30. The ODBC attributes
+  `SQL_ATTR_LOGIN_TIMEOUT` (time to connect) and `SQL_ATTR_CONNECTION_TIMEOUT` (time with no data) override it when set.
+  Through the attributes `0` disables the timeout, while `Timeout=0` in the DSN or connection string gives the default.
 - `ClientName`: A custom identifier sent to the ClickHouse server as part of the client metadata. Useful for tracing or
   distinguishing traffic from different applications. This parameter will be a part of the User-Agent header in the HTTP
   requests produced by the driver.

@@ -11,6 +11,7 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
 
 class DescriptorRecord;
 class Descriptor;
@@ -72,6 +73,9 @@ public:
 
     void connect(const std::string & connection_string);
 
+    void setConnectionTimeout(SQLUINTEGER value);
+    void setTimeout(SQLUINTEGER value);
+
     // Restore the connection attributes that SQLSetConnectAttr changes to their values at the connect.
     void resetConnectionAttributes();
 
@@ -104,6 +108,10 @@ public:
     template <typename T> void deallocateChild(SQLHANDLE) noexcept;
 
 private:
+    // Explicit ODBC attributes survive configuration resets, including a value of zero.
+    std::optional<SQLUINTEGER> connection_timeout_override;
+    std::optional<SQLUINTEGER> timeout_override;
+
     // Reset all configuration fields to their default/unintialized values.
     void resetConfiguration();
 
@@ -122,6 +130,10 @@ private:
     // pool hit, unixODBC does not send the pre-connect attributes of the next user to the driver.
     std::string database_at_connect;
     SQLUINTEGER metadata_id_at_connect = SQL_FALSE;
+    SQLUINTEGER connection_timeout_at_connect = 0;
+    SQLUINTEGER timeout_at_connect = 0;
+    std::optional<SQLUINTEGER> connection_timeout_override_at_connect;
+    std::optional<SQLUINTEGER> timeout_override_at_connect;
 
     std::unordered_map<SQLHANDLE, std::shared_ptr<Descriptor>> descriptors;
     std::unordered_map<SQLHANDLE, std::shared_ptr<Statement>> statements;

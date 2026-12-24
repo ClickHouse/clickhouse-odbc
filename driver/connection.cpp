@@ -180,10 +180,29 @@ void Connection::connect(const std::string & connection_string) {
         cs_fields.erase(driver_cs_it);
     }
 
+    const auto apply_timeout_overrides = [&] {
+        if (connection_timeout_override)
+            connection_timeout = *connection_timeout_override;
+        if (timeout_override)
+            timeout = *timeout_override;
+    };
+
     resetConfiguration();
-    setConfiguration(cs_fields, dsn_fields);
+    try {
+        setConfiguration(cs_fields, dsn_fields);
+    }
+    catch (...) {
+        // Keep the timeout attributes reported by SQLGetConnectAttr in sync with the handle if configuration fails.
+        apply_timeout_overrides();
+        throw;
+    }
+    apply_timeout_overrides();
     database_at_connect = database;
     metadata_id_at_connect = getAttrAs<SQLUINTEGER>(SQL_ATTR_METADATA_ID, SQL_FALSE);
+    connection_timeout_at_connect = connection_timeout;
+    timeout_at_connect = timeout;
+    connection_timeout_override_at_connect = connection_timeout_override;
+    timeout_override_at_connect = timeout_override;
 
     LOG("Creating session with " << proto << "://" << server << ":" << port);
 
@@ -222,9 +241,33 @@ void Connection::connect(const std::string & connection_string) {
     }
 }
 
+void Connection::setConnectionTimeout(SQLUINTEGER value) {
+    connection_timeout_override = value;
+    connection_timeout = value;
+    if (session)
+        session->settings.connection_timeout = value;
+    if (oauth)
+        oauth->setTimeouts(connection_timeout, timeout);
+}
+
+void Connection::setTimeout(SQLUINTEGER value) {
+    timeout_override = value;
+    timeout = value;
+    if (session)
+        session->settings.timeout = value;
+    if (oauth)
+        oauth->setTimeouts(connection_timeout, timeout);
+}
+
 void Connection::resetConnectionAttributes() {
     database = database_at_connect;
     setAttr(SQL_ATTR_METADATA_ID, metadata_id_at_connect);
+
+    // The setters also update the session, but they record an override, so restore the overrides after them.
+    setConnectionTimeout(connection_timeout_at_connect);
+    setTimeout(timeout_at_connect);
+    connection_timeout_override = connection_timeout_override_at_connect;
+    timeout_override = timeout_override_at_connect;
 }
 
 void Connection::resetConfiguration() {
