@@ -1082,18 +1082,7 @@ SQLRETURN SQL_API EXPORTED_FUNCTION_MAYBE_W(SQLGetTypeInfo)(
         string_u16.data_type = SQL_WVARCHAR;
         types.push_back(string_u16);
 
-        bool first = true;
-        for (const auto & info : types) {
-            if (type != SQL_ALL_TYPES && type != info.data_type)
-                continue;
-
-            if (info.hidden)
-                continue;
-
-            if (!first)
-                query << " UNION ALL ";
-            first = false;
-
+        auto append_type = [&](const TypeInfo & info) {
             query << "SELECT "
                 "cast(" << toSqlQueryValue(info.type_name) << ", 'String') AS TYPE_NAME, "
                 "cast(" << toSqlQueryValue(info.data_type) << ", 'Int16') AS DATA_TYPE, "
@@ -1115,15 +1104,32 @@ SQLRETURN SQL_API EXPORTED_FUNCTION_MAYBE_W(SQLGetTypeInfo)(
                 "cast(" << toSqlQueryValue(info.num_prec_radix) << ", 'Nullable(Int32)') AS NUM_PREC_RADIX, "
                 "cast(NULL, 'Nullable(Int16)') AS INTERVAL_PRECISION, "
                 "cast(" << toSqlQueryValue(info.type_order) << ", 'Int16') AS TYPE_ORDER";
+        };
+
+        bool first = true;
+        for (const auto & info : types) {
+            if (type != SQL_ALL_TYPES && type != info.data_type)
+                continue;
+
+            if (info.hidden)
+                continue;
+
+            if (!first)
+                query << " UNION ALL ";
+            first = false;
+            append_type(info);
+        }
+
+        // Keep the same result columns even when no type matches.
+        if (first) {
+            append_type(types.front());
+            query << " WHERE 0";
         }
 
         // ODBC orders SQLGetTypeInfo by DATA_TYPE and then by how closely the type maps to it.
         // The server runs the UNION ALL branches in parallel and does not keep their order,
         // so TYPE_ORDER is needed to put the types of the same DATA_TYPE in a fixed order.
         query << ") ORDER BY DATA_TYPE, TYPE_ORDER";
-
-        if (first)
-            query.str("SELECT 1 WHERE 0");
 
         statement.executeQuery(query.str());
         return SQL_SUCCESS;

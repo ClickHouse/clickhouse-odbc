@@ -385,6 +385,17 @@ TEST_F(TypeInfoTest, SQLGetTypeInfoResultSet)
     }
 }
 
+TEST_F(TypeInfoTest, SQLGetTypeInfoEmptyResult)
+{
+    // SQL_CHAR has no matching ClickHouse type. The result still has the 19 ODBC columns.
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLGetTypeInfo(hstmt, SQL_CHAR));
+    SQLSMALLINT num_columns{};
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLNumResultCols(hstmt, &num_columns));
+    EXPECT_EQ(num_columns, 19);
+    EXPECT_EQ(SQLFetch(hstmt), SQL_NO_DATA);
+    ODBC_CALL_ON_STMT_THROW(hstmt, SQLFreeStmt(hstmt, SQL_CLOSE));
+}
+
 // Checks that SQLGetTypeInfo orders its rows by DATA_TYPE and then by how closely the type maps to that
 // ODBC SQL data type, and that the order is the same every time. Applications such as Power BI use the first
 // row of a DATA_TYPE: if it were FixedString or Array for SQL_VARCHAR, their casts would fail.
