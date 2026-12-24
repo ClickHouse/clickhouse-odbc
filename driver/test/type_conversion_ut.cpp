@@ -154,3 +154,41 @@ TEST(FloatToNumeric, Convert) {
     EXPECT_EQ(convert(1000000.0, 0), "1000000");
     EXPECT_EQ(convert(1e-300, 0), "0");
 }
+
+TEST(DateTime64ToTimestamp, Convert) {
+    ASSERT_EQ(setenv("TZ", "UTC", 1), 0);
+    tzset();
+
+    const std::string timezone = "UTC";
+    const auto convert = [&] (std::int64_t ticks, std::int16_t precision) {
+        WireTypeDateTime64AsInt src(precision, timezone);
+        src.value = ticks;
+        DataSourceType<DataSourceTypeId::DateTime64> dest;
+        value_manip::to_null(dest);
+        value_manip::from_value<WireTypeDateTime64AsInt>::template to_value<decltype(dest)>::convert(src, dest);
+        return dest.value;
+    };
+
+    // 2026-01-01 12:00:00 UTC is 1767268800 seconds since the epoch.
+    EXPECT_EQ(convert(1767268800123, 3).fraction, 123000000u);
+    EXPECT_EQ(convert(1767268800123456, 6).fraction, 123456000u);
+    EXPECT_EQ(convert(17672688001, 1).fraction, 100000000u);
+    EXPECT_EQ(convert(176726880012345678, 8).fraction, 12345678u * 10u);
+    EXPECT_EQ(convert(1767268800123456789, 9).fraction, 123456789u);
+    EXPECT_EQ(convert(1767268800, 0).fraction, 0u);
+
+    // Values before the epoch round towards the earlier second.
+    auto ts = convert(-500, 3); // 1969-12-31 23:59:59.5
+    EXPECT_EQ(ts.year, 1969);
+    EXPECT_EQ(ts.second, 59);
+    EXPECT_EQ(ts.fraction, 500000000u);
+
+    ts = convert(-466170518000 + 123, 3); // 1955-03-25 12:11:22.123
+    EXPECT_EQ(ts.year, 1955);
+    EXPECT_EQ(ts.month, 3);
+    EXPECT_EQ(ts.day, 25);
+    EXPECT_EQ(ts.hour, 12);
+    EXPECT_EQ(ts.minute, 11);
+    EXPECT_EQ(ts.second, 22);
+    EXPECT_EQ(ts.fraction, 123000000u);
+}
